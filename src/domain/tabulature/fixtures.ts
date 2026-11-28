@@ -101,3 +101,41 @@ export function demoNotebookFixture(gen: IdGenerator = createIdGenerator()): Not
 
   return nb;
 }
+
+/**
+ * Длинная тетрадь для приёмки этапа 6 (КАРТА, этап 6): 55 строк ленты с
+ * жёстким чередованием «текст / таб» (№6) — документ ниже лимита GPU-текстуры
+ * (8192 физ. px ≈ 65 строк при density 2.0), но заведомо длиннее экрана.
+ * Таб-строки: 8 колонок, черты в колонках 0 и 4 (№18) — два такта; ноты в
+ * первом такте (0-3-5 на струне G, №3) и в начале второго. Текст-строки
+ * маркируют части. Приёмочные критерии КАРТЫ (плавный скролл окна №28,
+ * drag строк обоих типов, корзина, «Удалить выбранное», позиционная вставка)
+ * прогоняются по ней headless-сюитой
+ * components/editor/__tests__/stage6-acceptance.test.ts (№34).
+ */
+export const LONG_DOCUMENT_ROW_COUNT = 55;
+export const LONG_DOCUMENT_TAB_ROW_COUNT = 27;
+
+export function longDocumentFixture(gen: IdGenerator = createIdGenerator()): Notebook {
+  let nb = createNotebook('Длинная тетрадь', gen);
+  for (let i = 0; i < LONG_DOCUMENT_ROW_COUNT; i++) {
+    if (i % 2 === 0) {
+      const part = Math.floor(i / 2) + 1;
+      nb = must(insertLine(nb, createTextLine(`Часть ${part}`, gen), nb.lines.length));
+    } else {
+      const tab = createTabLine(8, gen);
+      nb = must(insertLine(nb, tab, nb.lines.length));
+      const col = (j: number): string => tab.columns[j].id;
+      nb = must(setBarline(nb, tab.id, col(0)));
+      nb = must(setBarline(nb, tab.id, col(4)));
+      const frets = [0, 3, 5];
+      for (let j = 0; j < frets.length; j++) {
+        nb = must(
+          insertNote(nb, { lineId: tab.id, columnId: col(j + 1), stringIndex: 3 }, frets[j], gen),
+        );
+      }
+      nb = must(insertNote(nb, { lineId: tab.id, columnId: col(5), stringIndex: 3 }, 7, gen));
+    }
+  }
+  return nb;
+}

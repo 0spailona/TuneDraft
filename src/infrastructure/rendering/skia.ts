@@ -245,8 +245,17 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
   const textRowPaint = fillPaint(theme.colors.ink);
   const clefFillPaint = fillPaint(theme.colors.ink);
   const clefStrokePaint = strokePaint(theme.colors.ink, 0);
+  // Метка ручки текст-строки (№36): «серые ручки» — приглушённый цвет темы
+  // (синий занят семантикой выделения №40, красный — чертами/корзиной №18).
+  const handleLabelPaint = fillPaint(theme.colors.muted);
   const selectionFillPaintShared = selectionFillPaint();
   const selectionStrokePaintShared = selectionStrokePaint();
+  // Пунктирная рамка полосы строки (ТЗ этапа 7 Т1): приглушённый цвет темы и
+  // все параметры пунктира — из theme.rowFrame (№32); кисть общая на картину.
+  const rowFramePaint = strokePaint(theme.colors.muted, theme.rowFrame.thicknessPx);
+  rowFramePaint.setPathEffect(
+    Skia.PathEffect.MakeDash([theme.rowFrame.dashPx, theme.rowFrame.gapPx], 0),
+  );
 
   for (const primitive of plan.primitives) {
     switch (primitive.kind) {
@@ -309,6 +318,24 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
           primitive.yPx - textLineAscentPx,
           textRowPaint,
           fonts.textLine,
+        );
+        break;
+      case 'textRowHandleLabel':
+        // Метка ручки текст-строки (№36): тонкая вертикаль muted в жёлобе,
+        // вся геометрия — px из плана (№14); прямоугольник как у полос
+        // выделения.
+        canvas.drawRect(
+          selectionRect(primitive.xPx, primitive.yPx, primitive.widthPx, primitive.heightPx),
+          handleLabelPaint,
+        );
+        break;
+      case 'rowBandFrame':
+        // Пунктирная рамка полосы строки (ТЗ этапа 7 Т1): вся геометрия — px
+        // из плана (№14), порядок отрисовки тоже — план кладёт рамку ПОД
+        // контентом своей строки.
+        canvas.drawRect(
+          selectionRect(primitive.xPx, primitive.yPx, primitive.widthPx, primitive.heightPx),
+          rowFramePaint,
         );
         break;
       case 'selectionColumnBand':

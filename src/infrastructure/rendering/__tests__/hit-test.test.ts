@@ -8,9 +8,9 @@
 import type { Notebook, TabLine } from '../../../domain/tabulature/types';
 import { layoutNotebook } from '../../../domain/layout-engine';
 import { demoNotebookFixture } from '../../../domain/layout-engine/fixtures';
-import { hitTestPlan, hitTestPlanAll } from '../hit-test';
+import { hitTestPlan, hitTestPlanAll, hitTestRowHandle } from '../hit-test';
 import { buildNotebookDrawPlan } from '../plan';
-import type { CellTarget, TextLineMeasurer } from '../plan';
+import type { CellTarget, DrawPrimitive, TextLineMeasurer } from '../plan';
 import { theme } from '../theme';
 
 // ─── Помощники ──────────────────────────────────────────────────────────────
@@ -242,5 +242,80 @@ describe('(d) hit-тест детерминирован, зоны плана н�
       yPx: zone.rect.yPx,
     });
     expect(rightEdge).not.toEqual(target);
+  });
+});
+
+// ─── (e) Ручки строк (№36): hit-тест drag/удаления ──────────────────────────
+
+describe('(e) hit-тест ручки строки (№36)', () => {
+  it('точка в прямоугольнике ключа 𝄢 таб-строки — ручка этой строки', () => {
+    const { plan } = buildDemo();
+    const tabHandle = plan.rowHandles.find((handle) => handle.kind === 'tab');
+    if (tabHandle === undefined) {
+      throw new Error('в плане нет ручки таб-строки');
+    }
+    const point = {
+      xPx: tabHandle.rect.xPx + tabHandle.rect.widthPx / 2,
+      yPx: tabHandle.rect.yPx + tabHandle.rect.heightPx / 2,
+    };
+    const hit = hitTestRowHandle(plan, point);
+    expect(hit?.lineId).toBe(tabHandle.lineId);
+    expect(hit?.kind).toBe('tab');
+  });
+
+  it('точка в полоске текст-строки — ручка текст-строки', () => {
+    const { plan } = buildDemo();
+    const textHandle = plan.rowHandles.find((handle) => handle.kind === 'text');
+    if (textHandle === undefined) {
+      throw new Error('в плане нет ручки текст-строки');
+    }
+    const point = { xPx: textHandle.rect.xPx + 1, yPx: textHandle.rect.yPx + 1 };
+    const hit = hitTestRowHandle(plan, point);
+    expect(hit?.lineId).toBe(textHandle.lineId);
+    expect(hit?.kind).toBe('text');
+  });
+
+  it('мимо ручек — null; ручка не является зоной выделения (№5)', () => {
+    const { plan } = buildDemo();
+    const handle = plan.rowHandles[0];
+    const outside = { xPx: handle.rect.xPx + handle.rect.widthPx + 5, yPx: handle.rect.yPx + 1 };
+    expect(hitTestRowHandle(plan, outside)).toBeNull();
+    // Точка ВНУТРИ ручки отдаёт ручку, но не цель выделения: тап/лонг-тап по
+    // ручке обслуживает drag строк (№36), а не выбор ячейки/колонки.
+    const inside = { xPx: handle.rect.xPx + 1, yPx: handle.rect.yPx + 1 };
+    expect(hitTestRowHandle(plan, inside)).not.toBeNull();
+    expect(hitTestPlan(plan, inside)).toBeNull();
+  });
+
+  it('точка у ключа второй/третьей системы — ручка той же таб-строки', () => {
+    const { plan, tabA } = buildDemo();
+    const clefs = plan.primitives.filter(
+      (primitive): primitive is Extract<DrawPrimitive, { kind: 'clef' }> =>
+        primitive.kind === 'clef',
+    );
+    const lineClefs = clefs.filter((clef) => clef.lineId === tabA.id);
+    // Демо-строка A — широкая: минимум три системы, у каждой свой ключ-ручка.
+    expect(lineClefs.length).toBeGreaterThanOrEqual(3);
+    for (const systemIndex of [1, 2]) {
+      const clef = lineClefs.find((entry) => entry.systemIndex === systemIndex);
+      expect(clef).toBeDefined();
+      if (clef === undefined) {
+        return;
+      }
+      const point = {
+        xPx: clef.xPx + clef.widthPx / 2,
+        yPx: clef.yPx + clef.heightPx / 2,
+      };
+      const hit = hitTestRowHandle(plan, point);
+      expect(hit?.lineId).toBe(tabA.id);
+      expect(hit?.kind).toBe('tab');
+    }
+  });
+
+  it('детерминизм (№14): повторный вызов — тот же результат', () => {
+    const { plan } = buildDemo();
+    const handle = plan.rowHandles[1];
+    const point = { xPx: handle.rect.xPx + 1, yPx: handle.rect.yPx + 1 };
+    expect(hitTestRowHandle(plan, point)).toEqual(hitTestRowHandle(plan, point));
   });
 });

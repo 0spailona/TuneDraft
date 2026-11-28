@@ -1,6 +1,6 @@
 # Data Flow
 
-> **Pipeline exercised (roadmap stage 5).** The first editor operation — «insert a note» — is implemented: the Entry glue in `components/editor/` parses and validates input, the Application controller `src/application/editing/controller.ts` executes the pipeline, and the model mutates as values. The worked example below records the concrete file paths per stage, verified against the tree. Stages 6–8 operations (ribbon drag, save/load, PDF export) keep `TODO: verify` markers until they land (see [WORKFLOW.md](../WORKFLOW.md) §6).
+> **Pipeline exercised (roadmap stages 5–6).** The first editor operation — «insert a note» — is implemented: the Entry glue in `components/editor/` parses and validates input, the Application controller `src/application/editing/controller.ts` executes the pipeline, and the model mutates as values; the stage-6 ribbon operations ride the same trace (`move-line`/`delete-line` from drag decisions in `ribbon-gestures.ts`, `delete-selected-columns` from the range menu — [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md)). The worked example below records the concrete file paths per stage, verified against the tree. Stages 7–8 operations (save/load, PDF export) keep `TODO: verify` markers until they land (see [WORKFLOW.md](../WORKFLOW.md) §6).
 
 ## Context
 

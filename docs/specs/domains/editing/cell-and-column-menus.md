@@ -1,6 +1,6 @@
 # Cell and Column Menus
 
-> **Editing landed (roadmap stage 5).** The menus are implemented: UI glue in `components/editor/` (Entry), the mutation pipeline in `src/application/editing/` (Application) — see [ADR-0006](../../decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md). Claims about implemented behavior are verified against the code; stage-6+ features keep `<!-- TODO: verify -->` markers.
+> **Editing landed (roadmap stages 5–6).** The menus are implemented: UI glue in `components/editor/` (Entry), the mutation pipeline in `src/application/editing/` (Application) — see [ADR-0006](../../decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md); the stage-6 additions — the column-range selection and «Удалить выбранное» — landed with it ([ADR-0007](../../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md)). Claims about implemented behavior are verified against the code; stage-7+ features keep `<!-- TODO: verify -->` markers.
 
 ## Role
 
@@ -9,7 +9,7 @@ The bottom-panel context menus that turn a selected cell (№5, №21) or a sele
 ## Key Files
 
 - `components/editor/FretPanel.tsx` — the cell menu panel: fret digits 0–24 in rows of 9; empty cell → «Тактовая черта», occupied cell → «Удалить ноту» and no bar-line button (№21, №18).
-- `components/editor/ColumnMenu.tsx` — the column menu panel: insert left/right, clear, delete, add text; edit text opens the keyboard pre-filled with the chosen text (one text → directly; 2–3 texts → the menu first expands the list of the column's texts); barline column → «Убрать черту» instead of text actions and without «Clear» (№35, №18).
+- `components/editor/ColumnMenu.tsx` — the column menu panel: insert left/right, clear, delete, add text; edit text opens the keyboard pre-filled with the chosen text (one text → directly; 2–3 texts → the menu first expands the list of the column's texts); barline column → «Убрать черту» instead of text actions and without «Clear» (№35, №18); «Удалить выбранное» renders only under `hasRangeSelection` (№36, testID `column-delete-selected`).
 - `components/editor/EditorScreen.tsx` — selection state, hit-test dispatch, intent routing from both panels into `applyIntent`, warning display (№31).
 - `src/application/editing/controller.ts` — the pipeline every menu action runs through (see [README.md](README.md)).
 - `src/domain/tabulature/model.ts` — the model operations behind the menus (№19, №20, №35).
@@ -22,8 +22,9 @@ The bottom-panel context menus that turn a selected cell (№5, №21) or a sele
 | ----- | --------------- | ----------- |
 | Tap on a cell (string × column intersection) | Cell | Cell menu (№21) |
 | Tap on the column header / top zone of a column | Column | Column menu (№35) |
+| Horizontal drag along a tab row (№36, путь 2) | Column range — anchor = the column under the touch point, the head follows the finger in model order | Column menu of the anchor — it opens at the drag start, the range grows beneath it |
 
-The cell menu and the column menu are distinct menus (№35); a tap resolves to exactly one of them.
+The cell menu and the column menu are distinct menus (№35); a tap resolves to exactly one of them. The extension gesture of the range is specified in [Ribbon Lines and Gestures](lines-and-gestures.md) — Column range selection; this spec owns the menu side.
 
 ### Cell menu (№21) — always in the bottom panel (№36)
 
@@ -60,6 +61,7 @@ Opened by tapping the column header/top zone (№35), in the bottom panel (№36
 | Insert column left / right | An empty column is inserted on that side | №35 |
 | Clear column | All notes and texts of the column are removed; the column itself remains | №35; the button is hidden for a bar-line column — see below |
 | Delete column | The column is removed entirely, with all its content — cascade per №19 | №35 |
+| Delete selected («Удалить выбранное») | The selected column range is removed — each column with its notes and texts, cascade per №19; a range covering every column of the line removes the whole line (`delete-line`) | №36, путь 2; rendered only while a non-empty column range is selected (`hasRangeSelection` — a tap/point selection does not show it); exactly one intent and one undo step per gesture (№25) |
 | Add text | Standard text keyboard opens; text is bound to the column by `columnId` (№19) | №27, №35; the button stays available for any non-barline column — max 3, see below |
 | Edit text | The same keyboard opens pre-filled with the chosen text; with 2–3 texts the menu first expands the list of the column's texts, picking one opens the keyboard | №27, №35; the edited text keeps its `id` |
 
@@ -92,6 +94,7 @@ Menus appear only in edit mode; in read mode taps produce no menus (№40).
 - Deleting a column always removes the column with all its notes and texts — cascade (№19, №35).
 - A column always holds at most 3 texts; the 4th is always refused with a warning (№35).
 - A bar-line column always holds no texts (№18, №35).
+- «Удалить выбранное» is always rendered only while a non-empty column range is selected; the action always removes exactly the range's columns with their content — cascade (№19) — or the whole line when the range covers it (№36, путь 2).
 - A bar-line column menu always shows «Убрать черту» and always omits «Clear» — clearing and removing the bar line are one operation (№35, №18).
 - The cell panel over a bar-line column always switches to the column menu, and the selection always becomes the column's (№35).
 - Every menu action always enters the undo history (≤ 3 entries, №25) and triggers a pocket write (№26).

@@ -1,6 +1,7 @@
 // Детерминированный план отрисовки тетради (этап 4 дорожной карты, КАРТА §3):
 // декларативные примитивы (линии струн, цифры лада, тактовые черты, стопки
-// текстов колонок, ключи, перенесённые текст-строки, подсветка выделения №40)
+// текстов колонок, ключи, перенесённые текст-строки, метки ручек текст-строк
+// №36, пунктирные рамки полос строк — ТЗ этапа 7 Т1, подсветка выделения №40)
 // с px-координатами, зоны тапов (№5, №35) и общая высота документа. Спека:
 // docs/specs/domains/rendering/README.md (Invariants, Flow) и
 // docs/specs/domains/layout-engine.md (Core Types — вход плана).
@@ -22,7 +23,7 @@
 // доменные отказы: движок тотален на валидной модели (measure.ts, emit.ts).
 
 import type { Column, EntityId, Notebook, TabLine } from '../../domain/tabulature/types';
-import { TEXT_ROW_SPACING_CHARS } from '../../domain/layout-engine';
+import { layoutNotebook, TEXT_ROW_SPACING_CHARS } from '../../domain/layout-engine';
 import type { LaidOutSystem, NotebookLayout, TabLineLayout } from '../../domain/layout-engine';
 import type { Theme } from './theme';
 
@@ -152,9 +153,11 @@ export interface TextRowPrimitive {
   /** Текст строки переноса — слова, склеенные одинарными пробелами. */
   readonly text: string;
   /**
-   * x строки: центрирование по своей измеренной ширине —
-   * max(0, (widthPx − ширина строки)/2); строка на всю полосу и перепуск
-   * (слово шире полосы, ADR-0004 п. 3) остаются у левого края.
+   * x строки: центрирование по своей измеренной ширине внутри оси набора —
+   * contentInsetPx + max(0, (innerWidthPx − ширина строки)/2); строка на
+   * всю ось и перепуск (слово шире оси, ADR-0004 п. 3) остаются у левого
+   * края оси. Ось симметрична в документе по построению — это всегда и
+   * центрирование по ширине документа.
    */
   readonly xPx: number;
   /**
@@ -163,6 +166,83 @@ export interface TextRowPrimitive {
    * строку переноса на расстоянии от контента предыдущей строки ленты.
    */
   readonly yPx: number;
+}
+
+/**
+ * Метка ручки текст-строки (№36): постоянный микро-аффорданс ручки drag/удаления
+ * в правке — тонкая вертикальная метка в жёлобе документа на всю высоту строки.
+ * Роль цвета назначена темой («серые ручки», muted — синий занят семантикой
+ * выделения №40, красный — чертами/корзиной №18/№36); толщина —
+ * theme.lineThickness.textLineHandle. Чисто визуальная: в HitZone и rowHandles
+ * не попадает — ручка остаётся отдельной hit-геометрией (№36), метка на жесты
+ * не влияет. Строится только в правке: план чтения (rowHandles: false, №40)
+ * метки не несёт — как и сами ручки. В превью захваченной строки метка
+ * не попадает: поверх рисуется полноширинная полоска экрана (№36), дубли
+ * геометрии в картинке превью нет (фильтр потребителя — EditorScreen).
+ */
+export interface TextRowHandleLabelPrimitive {
+  readonly kind: 'textRowHandleLabel';
+  readonly lineId: EntityId;
+  /** Левый край метки: жёлоб документа — сдвиг центрирования (№23), как у ручки. */
+  readonly xPx: number;
+  /** Верх метки: верх текст-строки. */
+  readonly yPx: number;
+  /** Толщина: theme.lineThickness.textLineHandle (№32, №36). */
+  readonly widthPx: number;
+  /** Высота: высота блока текст-строки (вся строка ленты, как у ручки-зоны). */
+  readonly heightPx: number;
+}
+
+/**
+ * Пунктирная рамка полосы строки (ТЗ этапа 7, Т1): аффорданс области драга в
+ * правке — прямоугольник полосы (система таб-строки или текст-строка целиком).
+ * ЦЕНТРАЛЬНЫЙ БЛОК (термин продукта, ревизия Т1 №2): рамки всех строк — это
+ * ширина таб-строки (полоса «отступ под ключ + струны»), обнесённая
+ * theme.rowFrame.padPx, одинаковым со всех четырёх сторон; текст-строки несут
+ * те же xPx/widthPx, что и таб-системы (одна колонка у всех строк документа).
+ * Горизонталь рамки привязана к полосе (левый край = leftOffsetPx − padPx),
+ * не к полям документа; text-only тетрадь без полосы — рамки на оси набора.
+ * Вертикаль — рамка ОБНИМАЕТ краевые элементы колонки снаружи: верх = верх
+ * глифа цифры на верхней струне (rowFrame.digitGlyphHalfPx — цифры
+ * центрированы на струне и выступают за её линию), низ = низ глифа нижней
+ * цифры или стопка текстов колонок; у текст-строки — блок переноса. План
+ * ДОРАЩИВАЕТ межстрочные зоны до 2·padPx + minGapPx (строки раздвигаются,
+ * высота документа растёт — слоты строк двигаются, высоты строк не меняются):
+ * паддинг рамки равен padPx со всех сторон, зазор между рамками соседних
+ * строк — не меньше minGapPx (ревизии по скриншотам устройства: струна
+ * торчала над рамкой — «полоса ± insetPx»; затем стыки 0px и цифры впритык
+ * к пунктиру — границы по линиям струн).
+ * Параметры штриха — theme.rowFrame, цвет штрихов — colors.muted (ревью Д1).
+ * Чисто визуальная: в HitZone и rowHandles не попадает — зоны захвата полосы
+ * (ТЗ этапа 7 Т2, лонг-тап) — отдельная hit-геометрия по образцу rowHandles
+ * (№36), рамка на жесты не влияет. Рисуется ПОД контентом своей строки: план
+ * кладёт рамку раньше примитивов системы/строки — порядок списка примитивов и
+ * есть порядок отрисовки потребителя (№14). Только в правке: план чтения
+ * (rowHandles: false, №40) рамок не несёт — гейт тот же, что у ручек.
+ * Вертикальные прямоугольники рамок вычислены ДО основного прохода
+ * (rowFrameRects) — паддинг низа зависит от контента СЛЕДУЮЩЕЙ строки,
+ * которого при эмиссии своей строки ещё нет (№14: детерминированная функция
+ * тех же входов).
+ */
+export interface RowBandFramePrimitive {
+  readonly kind: 'rowBandFrame';
+  /** Строка ленты — владелец полосы; срез окна (applyDrawWindow, №28) фильтрует по нему. */
+  readonly lineId: EntityId;
+  /**
+   * Левый край рамки: левый край центрального блока = leftOffsetPx − padPx
+   * (text-only тетрадь — ось набора). Один у всех рамок документа данной
+   * ширины и расклада.
+   */
+  readonly xPx: number;
+  /** Верх рамки: верх контента строки − padTop (min(padPx, доля зоны сверху)). */
+  readonly yPx: number;
+  /**
+   * Ширина рамки: ширина таб-полосы + 2·padPx (правый край = полоса + padPx;
+   * text-only — ширина оси набора). Одна у всех рамок документа.
+   */
+  readonly widthPx: number;
+  /** Высота рамки: контент по вертикали + padTop + padBottom. */
+  readonly heightPx: number;
 }
 
 /**
@@ -187,8 +267,20 @@ export interface ColumnTarget {
   readonly columnId: EntityId;
 }
 
-/** Выделение — ровно одна цель: ячейка или колонка (№5, №35). */
-export type SelectionTarget = CellTarget | ColumnTarget;
+/**
+ * Цель выделения «диапазон колонок» (№36, путь 2): drag вдоль таб-строки
+ * расширяет выделение «как в тексте». columnIds — колонки диапазона в
+ * порядке модели; план подсвечивает полосой каждую из них в своей системе
+ * (соседние полосы смыкаются — колонки мащивают полосу без зазоров).
+ */
+export interface ColumnRangeTarget {
+  readonly kind: 'column-range';
+  readonly lineId: EntityId;
+  readonly columnIds: readonly EntityId[];
+}
+
+/** Выделение — ячейка, колонка или диапазон колонок (№5, №35, №36). */
+export type SelectionTarget = CellTarget | ColumnTarget | ColumnRangeTarget;
 
 /**
  * Рамка выделенной ячейки (№40): прямоугольник вокруг пересечения струны и
@@ -238,6 +330,8 @@ export type DrawPrimitive =
   | ColumnTextPrimitive
   | ClefPrimitive
   | TextRowPrimitive
+  | TextRowHandleLabelPrimitive
+  | RowBandFramePrimitive
   | SelectionCellFramePrimitive
   | SelectionColumnBandPrimitive;
 
@@ -263,6 +357,36 @@ export interface NotebookDrawPlan {
    * документа (№28).
    */
   readonly heightPx: number;
+  /**
+   * Границы строк ленты в px документа (№28): строка i занимает
+   * [rowOffsetsPx[i], rowOffsetsPx[i + 1]); длина — rowCount + 1, первый
+   * элемент — верхний отступ документа (№7), последний равен heightPx.
+   * Окно таблицу не режет: перевод прокрутки в окно (computeDrawWindow)
+   * работает по полной геометрии при любом срезе примитивов.
+   */
+  readonly rowOffsetsPx: readonly number[];
+  /**
+   * Строка ленты (lineId) по индексу строки (№28) — выровнено с началом
+   * rowOffsetsPx: строке i отвечают [rowOffsetsPx[i], rowOffsetsPx[i + 1])
+   * и rowLineIds[i]. Срез окна (applyDrawWindow) фильтрует примитивы и зоны
+   * по lineId — ровно та семантика, что у среза строк в buildNotebookDrawPlan.
+   */
+  readonly rowLineIds: readonly EntityId[];
+  /**
+   * Ручки строк ленты (№36): hit-зоны начала строки в px документа — по одной
+   * на КАЖДУЮ систему таб-строки (ключ 𝄢 любой системы — ручка своей строки:
+   * drag/удаление работают от 𝄢 второй и дальнейших систем тоже) и по одной
+   * на текст-строку (полоска левого отступа на всю высоту строки; визуально
+   * проявляется при захвате — забота жестового слоя экрана, план даёт
+   * только hit-геометрию). Порядок списка — порядок построения ленты;
+   * «первая содержащая» в hit-тестах однозначна — зоны не пересекаются.
+   * Потребители — hitTestRowHandle (hit-test.ts) и пан-жест канвы (№36).
+   * Срез окна режет зоны по lineId вместе с примитивами: ручка
+   * неотрисованной строки drag не активирует. Ручки есть только в правке
+   * (№40): план чтения (DrawPlanOptions.rowHandles: false) несёт пустой
+   * список — без drag-жестов ручкам нечего активировать.
+   */
+  readonly rowHandles: readonly RowHandleZone[];
 }
 
 /**
@@ -291,6 +415,38 @@ export interface PxRect {
 }
 
 /**
+ * Минимальная ширина hit-зоны ручки строки (№36) в логических px: эффективная
+ * зона касания ручки — ключа 𝄢 таб-строки и полоски текст-строки — не уже
+ * 48 px независимо от advance (отступ под ключ в символах, №32, на мелком
+ * advance даёт меньше 48). Отрисовка зону не читает: шире становится только
+ * hit-прямоугольник drag'а, примитивы (включая сам ключ) байт-в-байт те же.
+ */
+export const MIN_ROW_HANDLE_WIDTH_PX = 48;
+
+/**
+ * Ручка строки ленты (№36): hit-зона drag/удаления в начале строки — ключ 𝄢
+ * одной из систем таб-строки или полоска левого отступа текст-строки.
+ * «Начало строки» для обоих видов — вертикальная полоса, прижатая к жёлобу
+ * документа (№23): x = leftOffsetPx (на узких экранах жёлоб схлопывается в
+ * левый край канвы), ширина — отступ под ключ (theme.clefMarginChars, №36),
+ * но не уже MIN_ROW_HANDLE_WIDTH_PX — при узком отступе зона выдаётся вправо
+ * за ключ. У таб-строки полоса — прямоугольник ключа СВОЕЙ системы, до
+ * минимума касания, поэтому строка на нескольких системах несёт по ручке на
+ * систему — все зоны одной строки несут один lineId и не пересекаются
+ * (системы стекаются вертикально). У текст-строки полоса — на всю высоту
+ * строки ленты. Прямоугольник — из того же детерминированного перевода, что
+ * и примитивы (№14).
+ */
+export interface RowHandleZone {
+  /** Строка ленты, которой владеет ручка. */
+  readonly lineId: EntityId;
+  /** Вид строки: 'tab' — ручка-ключ 𝄢, 'text' — ручка-полоска. */
+  readonly kind: 'tab' | 'text';
+  /** Прямоугольник ручки в px документа. */
+  readonly rect: PxRect;
+}
+
+/**
  * Цель зоны тапа (№5, №35): ячейка (id строки, колонки, индекс струны) или
  * колонка (id строки, id колонки). Ровно один из двух — выбор между ячейкой
  * и колонкой делает hit-test по зоне, не потребитель (№5: тап всегда
@@ -308,13 +464,36 @@ export function stripCapacityChars(widthPx: number, advancePx: number): number {
   return Math.max(1, Math.floor(widthPx / advancePx));
 }
 
+/**
+ * Цель расклада в символах движка для ширины документа (ТЗ этапа 7 Т1,
+ * ревизия по скриншоту пользователя): внутренняя ширина = widthPx минус
+ * 2·(documentSidePaddingPx + rowFrame.padPx) — центральный блок (полоса
+ * ± padPx рамки) гарантированно влезает внутрь полей документа; ёмкость
+ * полосы считается от внутренней ширины, не от полной. ЕДИНАЯ точка перевода
+ * px документа в символы цели: канва (buildFullDrawPlan) и экран (ёмкость
+ * новой таб-строки, №36) берут цель отсюда — иначе новая строка получает
+ * колонок «на полную ширину» и сразу переносится на вторую систему.
+ */
+export function layoutTargetWidthChars(widthPx: number, advancePx: number, theme: Theme): number {
+  const contentInsetPx = theme.documentSidePaddingPx + theme.rowFrame.padPx;
+  return stripCapacityChars(Math.max(0, widthPx - 2 * contentInsetPx), advancePx);
+}
+
 /** Опции построения плана: тема, единица перевода символов в px, measurer, окно. */
 export interface DrawPlanOptions {
   /** Зашитая тема MVP (№32): отступ ключа и высота строки текст-строк. */
   readonly theme: Theme;
   /** Advance моноширинного шрифта цифр лада в px — единица перевода (№32, ADR-0004). */
   readonly advancePx: number;
-  /** Ширина документа в px — полоса переноса текст-строк (№6, ADR-0004 п. 4). */
+  /**
+   * Ширина документа в px — первичная горизонтальная ось (ревизия Т1):
+   * поля documentSidePaddingPx + rowFrame.padPx отсекают от неё ось набора
+   * (contentInsetPx/innerWidthPx), по которой идёт ёмкость
+   * (layoutTargetWidthChars). Центральный блок (ревизия Т1 №2): перенос и
+   * центрирование текст-строк — по ширине таб-полосы (bandWidthPx), рамки
+   * полос — полоса ± padPx (ТЗ этапа 7 Т1). Блок контента таб-систем (№23)
+   * вкладывается в ось центрированием; полоса шире оси зажимается осью.
+   */
   readonly widthPx: number;
   /** Измеритель пропорционального шрифта текст-строк (см. TextLineMeasurer). */
   readonly measurer: TextLineMeasurer;
@@ -326,6 +505,18 @@ export interface DrawPlanOptions {
    * (кроме новой, пустой, зоны тапов hitZones — она не примитив).
    */
   readonly selection?: SelectionTarget;
+  /**
+   * Ручки строк (№36) в плане: hit-геометрия drag/удаления — только в правке
+   * (№40). Не задано или true — ручки строятся; false — план без ручек
+   * (чтение): drag-жестов нет, ручкам нечего активировать —
+   * hitTestRowHandle отвечает null, worklet-скан канвы находит пустоту.
+   * Вместе с ручками гейтятся и визуальные аффордансы правки: метка ручки
+   * текст-строки (textRowHandleLabel, №36) и пунктирная рамка полосы строки
+   * (rowBandFrame, ТЗ этапа 7 Т1) — чтение не несёт ни ручек, ни меток, ни
+   * рамок. Само имя опции — историческое (№36), переименование не входило
+   * в этап 7 (ревью А2).
+   */
+  readonly rowHandles?: boolean;
 }
 
 /** Вход шага «примитивы одной системы»: layout системы + словари модели строки. */
@@ -361,18 +552,22 @@ interface SystemPrimitivesInput {
 }
 
 /**
- * Перенос текста текст-строки по ширине полосы (№6, ADR-0004 п. 4): жадная
- * укладка слов — слово добавляется к строке, пока measurer укладывает его
- * в полосу; не влезло — строка закрывается. Одиночное слово шире полосы уходит
+ * Перенос текста текст-строки по ширине оси набора (№6, ADR-0004 п. 4):
+ * жадная укладка слов — слово добавляется к строке, пока measurer укладывает
+ * его в ось; не влезло — строка закрывается. Одиночное слово шире оси уходит
  * строкой целиком (перепуск допустим — по аналогии с тактом шире полосы,
- * ADR-0004 п. 3; резать слово план не имеет права — №24 о запрете тихой обрезки).
- * Пустой текст — одна пустая строка. Разделитель слов — любая пробельная
- * подпоследовательность (ADR-0005 п. 5): переводы строк и табуляции считаются
- * обычными пробелами — текст-строка в MVP это один текучий абзац, явная
- * многострочность модели на рендер не проносится. Детерминировано: никаких
- * срезов по-другому.
+ * ADR-0004 п. 3; резать слово план не имеет права — №24 о запрете тихой
+ * обрезки). Пустой текст — одна пустая строка. Разделитель слов — любая
+ * пробельная подпоследовательность (ADR-0005 п. 5): переводы строк и
+ * табуляции считаются обычными пробелами — текст-строка в MVP это один
+ * текучий абзац, явная многострочность модели на рендер не проносится.
+ * Детерминировано: никаких срезов по-другому.
  */
-function wrapTextLine(text: string, bandWidthPx: number, measurer: TextLineMeasurer): string[] {
+export function wrapTextLine(
+  text: string,
+  areaWidthPx: number,
+  measurer: TextLineMeasurer,
+): string[] {
   const words = text.split(/\s+/).filter((word) => word.length > 0);
   if (words.length === 0) {
     return [''];
@@ -381,7 +576,7 @@ function wrapTextLine(text: string, bandWidthPx: number, measurer: TextLineMeasu
   let current = '';
   for (const word of words) {
     const candidate = current.length === 0 ? word : `${current} ${word}`;
-    if (measurer.measureTextWidthPx(candidate) <= bandWidthPx) {
+    if (measurer.measureTextWidthPx(candidate) <= areaWidthPx) {
       current = candidate;
       continue;
     }
@@ -559,19 +754,29 @@ function emitSystemPrimitives(input: SystemPrimitivesInput): void {
     });
   }
 
-  // Подсветка выделения (№40): в системе, где лежит выбранная колонка (колонка
+  // Подсветка выделения (№40): в системе, где лежит выделенная цель (колонка
   // не рвётся между системами — перенос по тактам, №18). Ячейка — рамка
-  // пересечения струна×колонка (по y — границы зоны ячейки, №5), колонка —
-  // полоса по границам колонки от зоны заголовка до низа полосы системы (№35).
-  // Примитивы выделения идут ПОСЛЕ контентных — рендерер рисует поверх (№40).
+  // пересечения струна×колонка (по y — границы зоны ячейки, №5); колонка —
+  // полоса по границам колонки от зоны заголовка до низа полосы системы
+  // (№35); диапазон (№36, путь 2) — полоса на КАЖДУЮ выделенную колонку
+  // системы: колонки мащивают полосу без зазоров, соседние полосы смыкаются
+  // в сплошную подсветку «как в тексте». Примитивы выделения идут ПОСЛЕ
+  // контентных — рендерер рисует поверх (№40).
   if (selection !== undefined && selection.lineId === lineId) {
+    // Множество выделенных колонок: диапазон — все его колонки, одиночная
+    // цель — одна. Считается один раз на систему, порядок Set не влияет
+    // на вывод — эмиссия идёт по system.columns слева направо (№14).
+    const selectedColumns: ReadonlySet<EntityId> =
+      selection.kind === 'column-range'
+        ? new Set<EntityId>(selection.columnIds)
+        : new Set<EntityId>([selection.columnId]);
     for (const column of system.columns) {
-      if (column.columnId !== selection.columnId) {
+      if (!selectedColumns.has(column.columnId)) {
         continue;
       }
       const columnLeftPx = stripLeftPx + column.xChars * advancePx;
       const columnWidthPx = column.widthChars * advancePx;
-      if (selection.kind === 'column') {
+      if (selection.kind !== 'cell') {
         out.push({
           kind: 'selectionColumnBand',
           lineId,
@@ -634,32 +839,85 @@ function clampRowIndex(value: number, rowCount: number): number {
  *
  * Поля страницы (№7): документ начинается с theme.documentTopPaddingPx
  * (входит в heightPx один раз), таб-системы едут единым блоком, центрированным
- * в widthPx (№23), строки переноса текст-строк — по центру своих ширин.
+ * в widthPx (№23); тот же блок задаёт горизонталь остального контента —
+ * перенос и центрирование строк переноса текст-строк идут по ширине блока
+ * контента (band), а рамки полос (ТЗ этапа 7 Т1) стоят в полях документа
+ * (одинаковые x и ширина у рамок таб-систем и текст-строк; зазор
+ * «пунктир → полоса» = padPx (центральный блок, Т1 №2)), вертикаль —
+ * обнимают контент строки снаружи (rowFrameRects ниже).
  *
  * @param notebook модель тетради — источник kind колонок, нот и текстов (№19, №23)
  * @param layout результат прохода движка по этой же модели (layoutNotebook, №14);
  *   расхождение множеств строк ленты — таб-строк и текст-строк — модели и layout
  *   в любую сторону — контракт-дефект: один throw до построения плана с
  *   перечнем расхождений
- * @param options тема, advancePx, ширина документа, measurer и окно (№28)
+ * @param options тема, advancePx, ширина документа, measurer, окно (№28)
+ *   и ручки строк (№36; №40 — в чтении rowHandles: false)
  * @returns план с px-примитивами и полной высотой документа
  */
+/**
+ * Единица вертикали рамок (ревизия Т1 по скриншоту устройства): система
+ * таб-строки или текст-строка целиком — то, что обнимает одна пунктирная
+ * рамка. Границы контента — в px БАЗОВОЙ геометрии (до доращивания зон);
+ * сдвиг единиц вниз — unitShiftsPx, применяется и к рамкам, и к контенту.
+ */
+interface RowUnitBounds {
+  /** Строка ленты — владелец. */
+  readonly lineId: EntityId;
+  /** Порядковый номер системы внутри строки; у текст-строки — null. */
+  readonly systemOrdinal: number | null;
+  /** Верх контента: верх глифа цифры верхней струны / верх блока переноса. */
+  readonly contentTopPx: number;
+  /** Низ контента: низ глифа нижней цифры, стопка текстов или блок переноса. */
+  readonly contentBottomPx: number;
+}
 export function buildNotebookDrawPlan(
   notebook: Notebook,
   layout: NotebookLayout,
   options: DrawPlanOptions,
 ): NotebookDrawPlan {
   const { theme, advancePx, widthPx, measurer } = options;
+  // Ручки строк — hit-геометрия drag/удаления, а drag существует только в
+  // правке (№40): чтение строит план без ручек (rowHandles: false).
+  const includeRowHandles = options.rowHandles !== false;
   const leftMarginPx = theme.clefMarginChars * advancePx;
+  // Ширина hit-зоны ручки (№36): отступ под ключ, но не уже 48 лог. px —
+  // при узком отступе зона выдаётся вправо за ключ. Отрисовка зону не читает:
+  // это hit-геометрия drag'а, а не примитив (№36) — ключ рисуется по-прежнему
+  // точно в свой отступ.
+  const rowHandleWidthPx = Math.max(leftMarginPx, MIN_ROW_HANDLE_WIDTH_PX);
   const textRowHeightPx = theme.fonts.textLine.lineHeight;
   const textLinePaddingPx = theme.textLinePaddingPx;
+  // Толщина метки ручки текст-строки (№36): та же тема, что у полоски захвата.
+  const handleLabelThicknessPx = theme.lineThickness.textLineHandle;
   const documentTopPaddingPx = theme.documentTopPaddingPx;
+  // Отступы пунктирной рамки (ТЗ этапа 7, Т1; ревизия «центральный блок»):
+  // padPx — единый паддинг «пунктир → контент» СО ВСЕХ СТОРОН; minGapPx —
+  // минимальный зазор между рамками соседних строк (план доращивает
+  // межстрочные зоны до 2·padPx + minGapPx); digitGlyphHalfPx — полвысоты
+  // глифа цифры лада (краевой элемент колонки). Та же группа темы, что у
+  // всего пунктира рамки (№32) — план число не дублирует.
+  const rowFramePadPx = theme.rowFrame.padPx;
+  const rowFrameMinGapPx = theme.rowFrame.minGapPx;
+  const rowFrameDigitHalfPx = theme.rowFrame.digitGlyphHalfPx;
+  // ОСЬ НАБОРА — первичная горизонталь документа (ревизия Т1): контент живёт
+  // за полями documentSidePaddingPx и padPx рамки. Суммарный отступ края
+  // документа до оси; ёмкость (layoutTargetWidthChars) считает цель расклада
+  // от внутренней ширины, поэтому на производственной ёмкости блок контента
+  // влезает в ось целиком.
+  const contentInsetPx = theme.documentSidePaddingPx + rowFramePadPx;
+  const innerWidthPx = Math.max(0, widthPx - 2 * contentInsetPx);
 
-  // Центрирование контента по горизонтальной оси документа (№23: остаток
-  // полосы — поля рендерера): блок «отступ под ключ + полоса системы» берётся
-  // из ПЕРВОЙ таб-системы layout (полоса у всех систем одна — widthChars
-  // фиксируется в MEASURE, №20; системы одной строки делят её). max(0, …):
-  // при ширине документа уже блока документ остаётся у левого края.
+  // ЦЕНТРАЛЬНЫЙ БЛОК (термин продукта, ревизия Т1 №2): рамки всех строк —
+  // ширина таб-полосы ± padPx со всех сторон. Блок «отступ под ключ + полоса
+  // системы» берётся из ПЕРВОЙ таб-системы layout (полоса у всех систем одна —
+  // widthChars фиксируется в MEASURE, №20; системы одной строки делят её).
+  // Текст-строки блока не образуют, но живут ВНУТРИ блока: перенос и
+  // центрирование — по ширине полосы (bandWidthPx), их рамки — те же
+  // bandLeftPx/bandWidthPx. text-only тетрадь: полосы нет — рамки на оси
+  // набора. leftOffsetPx (центрирование блока, №23) нужен и эмиссии систем —
+  // объявлен здесь, до первого прохода. max(0, …) — страховка вырожденной
+  // цели (ручной layout шире оси): блок прижат к левому краю оси.
   let tabStripChars: number | undefined;
   for (const entry of layout.ribbon) {
     if (entry.kind === 'tab') {
@@ -670,10 +928,166 @@ export function buildNotebookDrawPlan(
       }
     }
   }
+  const bandWidthPx =
+    tabStripChars === undefined
+      ? innerWidthPx
+      : // Полоса шире оси (вырожденный ручной расклад) зажимается осью:
+        // перенос и рамки не вылезают за документ.
+        Math.min(leftMarginPx + tabStripChars * advancePx, innerWidthPx);
   const leftOffsetPx =
     tabStripChars === undefined
-      ? 0
-      : Math.max(0, (widthPx - (leftMarginPx + tabStripChars * advancePx)) / 2);
+      ? contentInsetPx
+      : contentInsetPx +
+        Math.max(0, (innerWidthPx - (leftMarginPx + tabStripChars * advancePx)) / 2);
+  // Горизонталь рамок = ЦЕНТРАЛЬНЫЙ БЛОК: полоса ± padPx (text-only тетрадь —
+  // ось набора: блока нет, рамки стоят на его границах).
+  const frameXPx = tabStripChars === undefined ? contentInsetPx : leftOffsetPx - rowFramePadPx;
+  const frameWidthPx = tabStripChars === undefined ? innerWidthPx : bandWidthPx + 2 * rowFramePadPx;
+
+  // ─── Первый проход: границы контента строк и вертикали рамок ───────────
+  // (ТЗ этапа 7 Т1, ревизии по скриншотам устройства: струна и ключ торчали
+  // НАД рамкой — «слот ± insetPx» сжимал полосу внутрь при струне на верхе
+  // слота (stringYChars[0] = 0, №2); затем стыки 0px и цифры впритык к
+  // пунктиру — границы считались по линиям струн.) Рамка ОБНИМАЕТ краевые
+  // элементы колонки снаружи: верх/низ рамки = краевой элемент ± паддинг;
+  // межстрочные зоны доращиваются до 2·padPx + minGapPx (см. unitShiftsPx
+  // ниже). Паддинг низа зависит от контента СЛЕДУЮЩЕЙ строки, которого при
+  // эмиссии своей строки ещё нет, — поэтому вертикали рамок И сдвиги строк
+  // считаются здесь, ДО основного прохода, по тем же формулам слотов, что и
+  // основной цикл (№14: детерминированная функция тех же входов; высоты
+  // строк не меняются — растёт зона МЕЖДУ строками, rowOffsetsPx и весь
+  // контент едут вниз согласованно).
+  //
+  // Границы контента (ревизия Т1 №2 — КРАЕВЫЕ ЭЛЕМЕНТЫ КОЛОНКИ):
+  //   таб-система  — верх: верх глифа цифры на верхней струне (цифра
+  //                  центрирована на струне, глиф выступает за её линию —
+  //                  digitGlyphHalfPx); низ: max(низ глифа цифры на нижней
+  //                  струне, последняя строка стопки текстов + кегль текстов
+  //                  колонок — хвост глифа оценён кеглем
+  //                  theme.fonts.columnText.fontSize). Цена оценки погашена
+  //                  ростом зон: отклонение меняет видимый воздух, не
+  //                  пересечения.
+  //   текст-строка — блок переноса: [rowTop + textLinePaddingPx,
+  //                  rowTop + textLinePaddingPx + строки·lineHeight] — тот
+  //                  же бюджет, что у высоты строки (№28, №32).
+  // Заодно перенос текст-строк считается ОДИН раз (по ширине таб-полосы —
+  // центральный блок): основной цикл берёт готовые строки переноса из
+  // textRowsByLine (№14 — та же функция wrap).
+  const textRowsByLine = new Map<EntityId, readonly string[]>();
+  const units: RowUnitBounds[] = [];
+  let frameCursorPx = documentTopPaddingPx;
+  for (const entry of layout.ribbon) {
+    if (entry.kind === 'tab') {
+      const bottomStringYChars = entry.stringYChars[entry.stringYChars.length - 1];
+      let heightPxAcc = 0;
+      entry.systems.forEach((system, systemOrdinal) => {
+        const systemTopPx = frameCursorPx + heightPxAcc;
+        const stringsBottomPx = systemTopPx + bottomStringYChars * advancePx;
+        const textStackBottomPx = system.texts.reduce(
+          (max, text) =>
+            Math.max(max, systemTopPx + text.yChars * advancePx + theme.fonts.columnText.fontSize),
+          0,
+        );
+        units.push({
+          lineId: entry.lineId,
+          systemOrdinal,
+          contentTopPx: systemTopPx - rowFrameDigitHalfPx,
+          contentBottomPx: Math.max(stringsBottomPx + rowFrameDigitHalfPx, textStackBottomPx),
+        });
+        // Высота полосы — та же формула, что у основного цикла ниже: низ
+        // полосы (тексты или нижняя струна) + зазор строки текстов (№24, №32).
+        heightPxAcc +=
+          (systemStripBottomChars(system, bottomStringYChars) + TEXT_ROW_SPACING_CHARS) * advancePx;
+      });
+      frameCursorPx += heightPxAcc;
+    } else {
+      const rows = wrapTextLine(entry.text, bandWidthPx, measurer);
+      textRowsByLine.set(entry.lineId, rows);
+      const contentTopPx = frameCursorPx + textLinePaddingPx;
+      units.push({
+        lineId: entry.lineId,
+        systemOrdinal: null,
+        contentTopPx,
+        contentBottomPx: contentTopPx + rows.length * textRowHeightPx,
+      });
+      frameCursorPx += rows.length * textRowHeightPx + 2 * textLinePaddingPx;
+    }
+  }
+  // Низ документа (база): конец последнего слота (та же сумма, №28); рамка
+  // последней строки может дотянуться в свободную зону под контентом.
+  const baseDocumentHeightPx = frameCursorPx;
+
+  // ── Рост межстрочных зон (ревизия Т1 №2, «центральный блок») ────────────
+  // Чтобы паддинг padPx держался СО ВСЕХ СТОРОН при зазоре minGapPx между
+  // рамками соседних строк, зона между контентами соседних единиц должна
+  // быть ≥ 2·padPx + minGapPx; нижняя краевая зона документа — ≥ 2·padPx
+  // (краевой паддинг = половина зоны; верхнее поле documentTopPaddingPx
+  // уже даёт полный паддинг первой строке). Дефицит зон компенсируется
+  // сдвигом строк ВНИЗ: строки раздвигаются, высота документа растёт,
+  // высоты строк и их внутренняя арифметика не меняются. Сдвиг — часть
+  // детерминированного перевода (№14): вычислен здесь, до основного
+  // прохода, из тех же входов; основной проход применяет его к rowOffsetsPx
+  // и всем y-координатам.
+  const targetZonePx = 2 * rowFramePadPx + rowFrameMinGapPx;
+  const unitShiftsPx: number[] = [];
+  let shiftAccumPx = 0;
+  units.forEach((unit, index) => {
+    if (index > 0) {
+      const zonePx = unit.contentTopPx - units[index - 1].contentBottomPx;
+      shiftAccumPx += Math.max(0, targetZonePx - zonePx);
+    }
+    unitShiftsPx.push(shiftAccumPx);
+  });
+  const lastUnit = units[units.length - 1];
+  const baseBottomZonePx =
+    lastUnit === undefined ? 0 : baseDocumentHeightPx - lastUnit.contentBottomPx;
+  const bottomGrowthPx =
+    lastUnit === undefined ? 0 : Math.max(0, 2 * rowFramePadPx - baseBottomZonePx);
+  const documentHeightPx = baseDocumentHeightPx + shiftAccumPx + bottomGrowthPx;
+
+  // Вертикали рамок (на сдвинутой геометрии): интерьерная сторона забирает
+  // min(padPx, (зона − minGapPx)/2) — при доращенных зонах (≥ 2·padPx +
+  // minGapPx) паддинг равен padPx ровно, зазор между рамками соседних строк
+  // ≥ minGapPx, рамки не пересекаются и не касаются контента соседей;
+  // краевые стороны (верх первой / низ последней единицы) — min(padPx,
+  // зона/2). Семантика едина для таб- и текст-строк.
+  const tabFrameRects = new Map<string, RowBandFramePrimitive>();
+  const textFrameRects = new Map<EntityId, RowBandFramePrimitive>();
+  units.forEach((unit, index) => {
+    const topPx = unit.contentTopPx + unitShiftsPx[index];
+    const bottomPx = unit.contentBottomPx + unitShiftsPx[index];
+    const zoneAbovePx =
+      index === 0 ? topPx : topPx - (units[index - 1].contentBottomPx + unitShiftsPx[index - 1]);
+    const zoneBelowPx =
+      index === units.length - 1
+        ? documentHeightPx - bottomPx
+        : units[index + 1].contentTopPx + unitShiftsPx[index + 1] - bottomPx;
+    const padTopPx =
+      index === 0
+        ? Math.min(rowFramePadPx, zoneAbovePx / 2)
+        : Math.min(rowFramePadPx, Math.max((zoneAbovePx - rowFrameMinGapPx) / 2, 0));
+    const padBottomPx =
+      index === units.length - 1
+        ? Math.min(rowFramePadPx, zoneBelowPx / 2)
+        : Math.min(rowFramePadPx, Math.max((zoneBelowPx - rowFrameMinGapPx) / 2, 0));
+    const frame: RowBandFramePrimitive = {
+      kind: 'rowBandFrame',
+      lineId: unit.lineId,
+      xPx: frameXPx,
+      yPx: topPx - padTopPx,
+      widthPx: frameWidthPx,
+      heightPx: bottomPx - topPx + padTopPx + padBottomPx,
+    };
+    if (unit.systemOrdinal === null) {
+      textFrameRects.set(unit.lineId, frame);
+    } else {
+      tabFrameRects.set(`${unit.lineId}#${unit.systemOrdinal}`, frame);
+    }
+  });
+
+  // Центрирование блока контента (leftOffsetPx, №23) вычислено ВЫШЕ, до
+  // первого прохода: горизонталь рамок (центральный блок) и перенос
+  // текст-строк зависят от него.
 
   // Модель — источник истины о kind колонок, нотах и текстах (№19, №23):
   // layout-словарь координат их не дублирует.
@@ -722,13 +1136,29 @@ export function buildNotebookDrawPlan(
 
   const rowPrimitives: DrawPrimitive[][] = [];
   const rowHitZones: HitZone[][] = [];
-  const rowHeights: number[] = [];
+  // Ручки строк (№36): по одной на КАЖДУЮ систему таб-строки (ключ 𝄢 любой
+  // системы — ручка своей строки) и одной на текст-строку; выровнено с
+  // rowOffsetsPx — см. RowHandleZone. Собирается по ВСЕЙ ленте: окно режет
+  // срезом ниже. Только в правке (№40): includeRowHandles === false — список
+  // пуст.
+  const rowHandleZonesByRow: RowHandleZone[][] = [];
+  // Таблица границ строк (№28): rowOffsets[i] — верх строки i, последний
+  // элемент — низ последней строки (= высота документа). Собирается всегда
+  // по ВСЕЙ ленте: окно ниже режет примитивы, таблицу — никогда.
+  const rowOffsetsPx: number[] = [];
+  const rowLineIds: EntityId[] = [];
   // Поля «тетради» (№7): лента начинается с верхнего отступа документа (№32,
   // theme.documentTopPaddingPx) — зазор между статус-баром/краем и первой строкой.
   let yCursorPx = documentTopPaddingPx;
+  // Индекс единицы рамок (RowUnitBounds), синхронный с этим проходом: сдвиги
+  // межстрочных зон (unitShiftsPx, первый проход) применяются к rowOffsetsPx
+  // и всем y-координатам — та же арифметика, что при расчёте рамок (№14).
+  let unitIndex = 0;
 
   for (const entry of layout.ribbon) {
-    const rowTopPx = yCursorPx;
+    const rowTopPx = yCursorPx + (unitShiftsPx[unitIndex] ?? 0);
+    rowOffsetsPx.push(rowTopPx);
+    rowLineIds.push(entry.lineId);
     const prims: DrawPrimitive[] = [];
     const zones: HitZone[] = [];
     let heightPx: number;
@@ -752,10 +1182,41 @@ export function buildNotebookDrawPlan(
       const bottomStringYChars = stringYChars[lastStringIndex];
 
       // Системы одна под другой (№18): офсеты систем — накопительная сумма высот.
+      // Порядковый номер системы нужен рамке (ключ первого прохода, см. выше).
       heightPx = 0;
       const rowSelection =
         options.selection?.lineId === entry.lineId ? options.selection : undefined;
-      for (const system of entry.systems) {
+      const rowShiftPx = unitShiftsPx[unitIndex] ?? 0;
+      for (const [systemOrdinal, system] of entry.systems.entries()) {
+        // Сдвиг своей единицы рамок: у систем одной строки он может расти
+        // от стыка к стыку — межсистемные зоны доращиваются так же, как
+        // межстрочные (см. unitShiftsPx выше).
+        const systemTopPx =
+          rowTopPx + heightPx + ((unitShiftsPx[unitIndex + systemOrdinal] ?? 0) - rowShiftPx);
+        // Полоса системы в px — до самого низкого текста стопки (№24), а без
+        // текстов — до нижней струны; зазор строки текстов замыкает полосу
+        // (TEXT_ROW_SPACING_CHARS, №32) — согласовано с emit.ts. Единственная
+        // точка формулы: высота строки (№28), рамка полосы и низ полосы
+        // выделенной колонки (№40, №35) замыкаются в одной точке.
+        const stripHeightPx =
+          (systemStripBottomChars(system, bottomStringYChars) + TEXT_ROW_SPACING_CHARS) * advancePx;
+        // Рамка полосы системы (ТЗ этапа 7, Т1) — ПЕРЕД примитивами системы:
+        // потребитель рисует список по порядку, пунктир ложится под контент.
+        // Вертикаль рассчитана первым проходом (см. выше): рамка обнимает
+        // краевые элементы колонки снаружи — глифы цифр (верх), нижнюю
+        // струну/стопку текстов (низ) — с паддингом padPx; горизонталь —
+        // центральный блок (общая для всех рамок документа,
+        // frameXPx/frameWidthPx). Только в правке (№40): гейт тот же, что
+        // у ручек — план чтения рамок не строит.
+        if (includeRowHandles) {
+          const frame = tabFrameRects.get(`${entry.lineId}#${systemOrdinal}`);
+          if (frame === undefined) {
+            throw new Error(
+              `buildNotebookDrawPlan: не рассчитана рамка системы ${systemOrdinal} строки ${entry.lineId}`,
+            );
+          }
+          prims.push(frame);
+        }
         emitSystemPrimitives({
           out: prims,
           hitZones: zones,
@@ -763,29 +1224,50 @@ export function buildNotebookDrawPlan(
           system,
           columnsById,
           textsById,
-          topPx: rowTopPx + heightPx,
+          topPx: systemTopPx,
           leftMarginPx,
           leftOffsetPx,
           advancePx,
           bottomStringYChars,
           selection: rowSelection,
         });
-        // Полоса системы в символах — до самого низкого текста стопки (№24),
-        // а без текстов — до нижней струны; зазор строки текстов замыкает
-        // полосу (TEXT_ROW_SPACING_CHARS, №32) — согласовано с emit.ts.
-        heightPx +=
-          (systemStripBottomChars(system, bottomStringYChars) + TEXT_ROW_SPACING_CHARS) * advancePx;
+        heightPx += stripHeightPx;
       }
     } else {
       // Текст-строка (№6): перенос пропорциональным шрифтом — единственная
       // геометрическая забота рендеринга (ADR-0004 п. 4, №32). Вертикальный
       // отступ (theme.textLinePaddingPx) опускает глифы от верха слота и
       // добавляется к высоте блока сверху и снизу: первая/последняя строка
-      // переноса не прилипают к контенту соседних строк ленты. Каждая строка
-      // переноса центрируется по своей измеренной ширине (№7, №23): строка
-      // на всю полосу и перепуск (слово шире полосы, ADR-0004 п. 3) остаются
-      // у левого края — max(0, …) страхует узкий документ.
-      const rows = wrapTextLine(entry.text, widthPx, measurer);
+      // переноса не прилипают к контенту соседних строк ленты. Перенос и
+      // центрирование — по ширине таб-полосы (frameWidthPx = bandWidthPx,
+      // центральный блок, ревизия Т1 №2): текст живёт внутри пунктира, та же
+      // колонка, что у таб-систем (на производственной ёмкости центр полосы
+      // совпадает с центром оси — значения x не меняются).
+      // Каждая строка переноса центрируется по своей измеренной ширине (№7):
+      // строка на всю полосу и перепуск (слово шире полосы, ADR-0004 п. 3)
+      // остаются у левого края блока — max(0, …) страхует вырожденно узкий
+      // блок.
+      // Строки переноса рассчитаны первым проходом (textRowsByLine выше) —
+      // wrapTextLine уже вызвана там, второй раз не зовём (№14).
+      const rows = textRowsByLine.get(entry.lineId);
+      if (rows === undefined) {
+        throw new Error(`buildNotebookDrawPlan: не рассчитан перенос строки ${entry.lineId}`);
+      }
+      // Высота блока — до эмиссии: рамка полосы (ниже) строится из той же
+      // арифметики, что и таблица границ строк (№28).
+      heightPx = rows.length * textRowHeightPx + 2 * textLinePaddingPx;
+      // Рамка полосы текст-строки (ТЗ этапа 7, Т1) — ПЕРЕД строками переноса:
+      // пунктир ложится под контент. Вертикаль рассчитана первым проходом
+      // (см. выше): рамка обнимает блок переноса снаружи с паддингом padPx;
+      // горизонталь — общая со всеми рамками документа (frameXPx/frameWidthPx
+      // = центральный блок). Только в правке (№40): гейт тот же, что у ручек.
+      if (includeRowHandles) {
+        const frame = textFrameRects.get(entry.lineId);
+        if (frame === undefined) {
+          throw new Error(`buildNotebookDrawPlan: не рассчитана рамка строки ${entry.lineId}`);
+        }
+        prims.push(frame);
+      }
       rows.forEach((rowText, rowIndex) => {
         const rowWidthPx = measurer.measureTextWidthPx(rowText);
         prims.push({
@@ -793,16 +1275,78 @@ export function buildNotebookDrawPlan(
           lineId: entry.lineId,
           rowIndex,
           text: rowText,
-          xPx: Math.max(0, (widthPx - rowWidthPx) / 2),
+          xPx: frameXPx + Math.max(0, (frameWidthPx - rowWidthPx) / 2),
           yPx: rowTopPx + textLinePaddingPx + rowIndex * textRowHeightPx,
         });
       });
-      heightPx = rows.length * textRowHeightPx + 2 * textLinePaddingPx;
     }
+
+    // Ручки строки (№36): hit-геометрия начала строки. Таб-строка — по
+    // прямоугольнику ключа КАЖДОЙ системы (примитивы уже посчитаны — план
+    // не дублирует их арифметику), растянутому до минимума касания
+    // rowHandleWidthPx: якорь — жёлоб документа (clef.xPx = leftOffsetPx,
+    // №23), y и высота — от ключа; drag/удаление работают от 𝄢 любой системы
+    // строки, все зоны несут один lineId. Текст-строка — та же полоса (тот же
+    // жёлоб) на всю высоту строки. Шире отступа зона только при отступе
+    // меньше минимума (выдача вправо) — отрисовку это не трогает: ручка —
+    // hit-геометрия, не примитив. Только в правке (№40): без drag-жестов
+    // ручкам нечего активировать.
+    if (includeRowHandles) {
+      if (entry.kind === 'tab') {
+        const clefs = prims.filter((p): p is ClefPrimitive => p.kind === 'clef');
+        if (clefs.length === 0) {
+          throw new Error(`buildNotebookDrawPlan: у таб-строки ${entry.lineId} нет ключа-ручки`);
+        }
+        rowHandleZonesByRow.push(
+          clefs.map((clef) => ({
+            lineId: entry.lineId,
+            kind: 'tab' as const,
+            rect: {
+              xPx: leftOffsetPx,
+              yPx: clef.yPx,
+              widthPx: rowHandleWidthPx,
+              heightPx: clef.heightPx,
+            },
+          })),
+        );
+      } else {
+        rowHandleZonesByRow.push([
+          {
+            lineId: entry.lineId,
+            kind: 'text',
+            rect: {
+              xPx: leftOffsetPx,
+              yPx: rowTopPx,
+              widthPx: rowHandleWidthPx,
+              heightPx,
+            },
+          },
+        ]);
+        // Метка ручки текст-строки (№36): постоянный микро-аффорданс ручки
+        // в правке — тонкая вертикаль метки в жёлобе (якорь тот же, что у
+        // ручки-зоны: leftOffsetPx, №23) на всю высоту строки. Чисто
+        // визуальная: зона выше — hit-геометрия, метка — примитив рядом;
+        // в HitZone и rowHandles она не попадает. Только в правке (№40):
+        // в чтении ручек нет — и метке нечего обозначать.
+        prims.push({
+          kind: 'textRowHandleLabel',
+          lineId: entry.lineId,
+          xPx: leftOffsetPx,
+          yPx: rowTopPx,
+          widthPx: handleLabelThicknessPx,
+          heightPx,
+        });
+      }
+    } else {
+      rowHandleZonesByRow.push([]);
+    }
+
+    // Синхронный счётчик единиц рамок (unitShiftsPx): у таб-строки — по
+    // системе, у текст-строки — одна.
+    unitIndex += entry.kind === 'tab' ? entry.systems.length : 1;
 
     rowPrimitives.push(prims);
     rowHitZones.push(zones);
-    rowHeights.push(heightPx);
     yCursorPx += heightPx;
   }
 
@@ -821,13 +1365,154 @@ export function buildNotebookDrawPlan(
       hitZones.push(...rowHitZones[index]);
     }
   }
+  // Ручки режутся тем же окном, что и примитивы (№36): срез по строкам — все
+  // зоны строк окна (у таб-строки их по числу систем); инвертированное окно —
+  // пустой срез (slice с концом меньше начала даёт []).
+  const rowHandles = rowHandleZonesByRow.slice(firstRow, Math.max(lastRow + 1, firstRow)).flat();
+
+  // Закрывающая граница (№28): низ последней строки = высота документа
+  // (сдвинутая геометрия, см. documentHeightPx — рост межстрочных зон);
+  // пустая лента → таблица [верхний отступ] = [heightPx] (см. return ниже).
+  rowOffsetsPx.push(documentHeightPx);
 
   return {
     primitives,
     hitZones,
     widthPx,
     // Полная высота: верхний отступ документа (№7, №32) входит один раз —
-    // лента начинается с него, дальше — накопительная сумма строк (№28).
-    heightPx: documentTopPaddingPx + rowHeights.reduce((sum, height) => sum + height, 0),
+    // лента начинается с него, дальше — накопительная сумма строк (№28) с
+    // доращиванием межстрочных зон до паддинга рамок (ревизия Т1 №2).
+    heightPx: documentHeightPx,
+    rowOffsetsPx,
+    rowLineIds,
+    rowHandles,
+  };
+}
+
+/**
+ * Полный план одним вызовом (4-й тур ревью этапа 6, находка 2): единственная
+ * точка сборки «layoutNotebook по ширине полосы → buildNotebookDrawPlan».
+ * Потребители — канва (план картинки) и экран (жестовой двойник плана, №14):
+ * общие входы совпадают by construction — расхождение геометрии документа
+ * между картинкой и решениями жестов исключено кодом, а не соглашением-«пином»
+ * о повторении входов. Осознанные отличия планов — опциональные поля входа:
+ * selection (подсветка примитивов — только канва) и rowHandles (канва строит
+ * ручки только в правке, №40). Окно полный план не несёт — этот вход
+ * у строителя здесь исключён (срез делает applyDrawWindow, №28).
+ */
+export function buildFullDrawPlan(
+  notebook: Notebook,
+  input: Omit<DrawPlanOptions, 'window'>,
+): NotebookDrawPlan {
+  const layout = layoutNotebook(notebook, {
+    widthChars: layoutTargetWidthChars(input.widthPx, input.advancePx, input.theme),
+  });
+  return buildNotebookDrawPlan(notebook, layout, input);
+}
+
+/** Состояние вьюпорта для перевода прокрутки в окно отрисовки (№28). */
+export interface DrawWindowViewport {
+  /** Верх видимой области в координатах документа, px (contentOffset.y). */
+  readonly scrollYPx: number;
+  /** Высота видимой области, px. */
+  readonly viewportHeightPx: number;
+  /**
+   * Запас окна в обе стороны, px (№28; размер — решение вызывающей стороны):
+   * быстрые броски прокрутки попадают в уже отрисованный запас, а не в пустоту.
+   */
+  readonly marginPx: number;
+}
+
+/**
+ * Перевод состояния прокрутки в окно отрисовки (№28): строки ленты,
+ * пересекающие полосу [scrollY − margin, scrollY + viewport + margin] —
+ * видимые строки плюс запас. Чистая функция над таблицей границ строк плана
+ * (rowOffsetsPx — всегда полная, окном не режется). Детерминирована; тотальна:
+ * строки ленты не пересекаются, вырожденные входы дают крайние значения —
+ * прокрутка/высота вне документа сжимаются к краям, пустая лента или полоса
+ * между строками дают инвертированное окно {0, −1} — пустой срез (№28),
+ * NaN в любом поле даёт полное окно (сравнения «≤/≥» с NaN ложны —
+ * безопасный fallback на весь документ).
+ */
+export function computeDrawWindow(
+  rowOffsetsPx: readonly number[],
+  viewport: DrawWindowViewport,
+): DrawWindow {
+  const rowCount = Math.max(rowOffsetsPx.length - 1, 0);
+  const bandTopPx = viewport.scrollYPx - viewport.marginPx;
+  const bandBottomPx = viewport.scrollYPx + viewport.viewportHeightPx + viewport.marginPx;
+  let firstRow = -1;
+  let lastRow = -2;
+  for (let index = 0; index < rowCount; index += 1) {
+    // Строки идут топ-даун без пересечений: нижняя граница строки выше полосы —
+    // строка раньше окна; верхняя граница ниже полосы — строки дальше все вне окна.
+    if (rowOffsetsPx[index + 1] <= bandTopPx) {
+      continue;
+    }
+    if (rowOffsetsPx[index] >= bandBottomPx) {
+      break;
+    }
+    if (firstRow < 0) {
+      firstRow = index;
+    }
+    lastRow = index;
+  }
+  if (firstRow < 0) {
+    return { firstRow: 0, lastRow: -1 };
+  }
+  return { firstRow, lastRow };
+}
+
+/**
+ * Срез готового плана по окну (№28): примитивы и зоны тапа строк окна — при
+ * полной геометрии (heightPx, rowOffsetsPx, rowLineIds не тронуты). Семантика
+ * среза та же, что у опции window в buildNotebookDrawPlan: индексы
+ * обрезаются по границам ленты, инвертированное окно — пустой срез. Потребитель
+ * — канва: полный план строится один раз на изменение контента, срез по окну
+ * пересобирается на каждый кадр прокрутки без повторного прохода layout/плана
+ * (№28). Детерминированная функция тех же входов (№14).
+ */
+export function applyDrawWindow(plan: NotebookDrawPlan, window: DrawWindow): NotebookDrawPlan {
+  const rowCount = plan.rowLineIds.length;
+  const firstRow = clampRowIndex(window.firstRow, rowCount);
+  const lastRow = clampRowIndex(window.lastRow, rowCount);
+  if (lastRow < firstRow) {
+    return {
+      primitives: [],
+      hitZones: [],
+      widthPx: plan.widthPx,
+      heightPx: plan.heightPx,
+      rowOffsetsPx: plan.rowOffsetsPx,
+      rowLineIds: plan.rowLineIds,
+      rowHandles: [],
+    };
+  }
+  const visibleLineIds = new Set<EntityId>(plan.rowLineIds.slice(firstRow, lastRow + 1));
+  return {
+    primitives: plan.primitives.filter((primitive) => visibleLineIds.has(primitive.lineId)),
+    hitZones: plan.hitZones.filter((zone) => visibleLineIds.has(zone.target.lineId)),
+    widthPx: plan.widthPx,
+    heightPx: plan.heightPx,
+    rowOffsetsPx: plan.rowOffsetsPx,
+    rowLineIds: plan.rowLineIds,
+    rowHandles: plan.rowHandles.filter((handle) => visibleLineIds.has(handle.lineId)),
+  };
+}
+
+/**
+ * Срез плана захваченной строки для превью drag'а (№36): окно по одной строке
+ * ленты (applyDrawWindow) БЕЗ меток ручек текст-строк — при захвате поверх
+ * картинки рисуется полноширинная полоска экрана (stripBar, №36), и тонкая
+ * метка в превью была бы дублем под ней. Потребитель — экран (EditorScreen,
+ * сборка Skia-картинки превью). Чистая функция тех же входов (№14): план не
+ * мутируется, геометрия (высота, таблицы строк) остаётся полной — та же
+ * семантика среза, что у applyDrawWindow (№28); тестируется без Skia и
+ * без Entry-цепочки экрана — превью определяется планом, а не картинкой.
+ */
+export function dragPreviewSliceOfPlan(plan: NotebookDrawPlan, rowIndex: number): NotebookDrawPlan {
+  const windowed = applyDrawWindow(plan, { firstRow: rowIndex, lastRow: rowIndex });
+  return {
+    ...windowed,
+    primitives: windowed.primitives.filter((primitive) => primitive.kind !== 'textRowHandleLabel'),
   };
 }

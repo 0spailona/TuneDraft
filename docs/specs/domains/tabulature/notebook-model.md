@@ -72,6 +72,24 @@ Row insertion at the model level always goes through `insertLine(notebook, line,
 - Refusals: `position` not an integer or outside `0..lines.length` → `position-out-of-range` (№36); the line is not an object or carries a kind other than `tab`/`text` → `invalid-notebook` (№6); the line carries an id already living in the ribbon (re-inserting the same line reference — including the post-undo scenario) → `line-id-duplicate` (№19, №36).
 - The insertion is immutable: the source notebook and its other lines are left untouched (EXECUTE convention, [data-flow.md](../../architecture/data-flow.md)).
 
+### Ribbon line deletion (№36)
+
+Row deletion at the model level always goes through `deleteLine(notebook, lineId): ModelResult<Notebook>` in `src/domain/tabulature/model.ts` — the only ribbon-line deletion path for runtime code (the long-press-to-trash gesture and the whole-line case of «Удалить выбранное» both route through it).
+
+- `lineId` addresses either kind of ribbon line; the line is removed wholly — a tab line goes together with all its columns, and the column cascade (№19) removes their notes and column texts with it.
+- Removing the last line always yields a valid empty ribbon: `validateNotebook` accepts `lines: []` (the shape `createNotebook` starts from), so deletion never refuses for emptiness.
+- Refusal: `lineId` not living in the ribbon → `line-not-found` — the catalog code reused with its existing meaning (one code, one meaning; no new code needed).
+- The deletion is immutable: the source notebook and its other lines are left untouched (EXECUTE convention, [data-flow.md](../../architecture/data-flow.md)).
+
+### Ribbon line move (№36)
+
+Row reordering at the model level always goes through `moveLine(notebook, lineId, toPosition): ModelResult<Notebook>` in `src/domain/tabulature/model.ts` — the only ribbon-line reorder path for runtime code (one drag drop performs exactly one `moveLine`; a drop that misses the ribbon performs none and returns the row to its place).
+
+- `toPosition` is the target index counted on the ribbon after the line's removal, valid range `0..lines.length - 1` (`0` — the very top; `lines.length - 1` — the gap after the current last line). The numbering matches the drag's gap semantics: one gap between each pair of the remaining lines.
+- The move is an atomic remove-then-insert: the relative order of every other line is preserved, and the undo history (№25, snapshots in the editing controller) records one mutation, never two.
+- Refusals: `lineId` not living in the ribbon → `line-not-found`; `toPosition` not an integer or outside `0..lines.length - 1` → `position-out-of-range` — both catalog codes reused with their existing meanings. `toPosition` equal to the line's current index is a valid no-op: the returned notebook is structurally unchanged.
+- The move is immutable: the source notebook and its other lines are left untouched (EXECUTE convention, [data-flow.md](../../architecture/data-flow.md)).
+
 ### Attachment and cascade rules
 
 ```
@@ -116,7 +134,7 @@ Each operation's refusal carries its own `ModelErrorCode`: the UI maps a code to
 | ---- | ----------- |
 | `fret-out-of-range` | `insertNote`, `editNoteFret` — fret not an integer in 0–24 (№3) |
 | `string-index-out-of-range` | `insertNote` — string not an integer or outside the tuning (№2, №20) |
-| `line-not-found` | any operation addressed by `lineId` — no such line, or the line is not a tab line |
+| `line-not-found` | any operation addressed by `lineId` — no such line in the ribbon (`deleteLine`, `moveLine` included), or the line is not a tab line (column-addressed operations) |
 | `column-not-found` | any column-addressed operation — no such column in the tab line |
 | `note-not-found` | `editNoteFret`, `removeNote` — the cell holds no note (№20) |
 | `text-not-found` | `editColumnText`, `removeColumnText` — no such column text |
@@ -127,14 +145,15 @@ Each operation's refusal carries its own `ModelErrorCode`: the UI maps a code to
 | `barline-column-not-empty` | `setBarline` — the column holds notes or texts (№18) |
 | `column-text-limit` | `addColumnText` — 4th text on a column (№6) |
 | `column-text-too-long` | `addColumnText`, `editColumnText` — text longer than 12 characters (№24) |
-| `position-out-of-range` | `insertLine` — position not an integer in `0..lines.length` (№36) |
+| `position-out-of-range` | `insertLine` — position not an integer in `0..lines.length`; `moveLine` — `toPosition` not an integer in `0..lines.length - 1` (№36) |
 | `line-id-duplicate` | `insertLine` — the line's id already lives in the ribbon (re-insertion of the same line reference, №19, №36) |
 | `invalid-notebook` | `validateNotebook` — aggregate violations list (№34); `insertLine` — the line is not an object or of unknown kind (№6) |
 
 | Violation | Intended model response |
 | --------- | ---------------------- |
 | Fret out of 0–24 (№3) | reject the mutation with a validation value; UI never offers out-of-range buttons (№21). |
-| Insert position outside `0..lines.length` (№36) | reject with `position-out-of-range`; the UI only offers valid spots on the ribbon. |
+| Insert/move position outside its valid range (№36) | reject with `position-out-of-range`; the UI only offers valid spots on the ribbon. |
+| `lineId` not in the ribbon on a line-addressed operation (№36) | reject with `line-not-found`. |
 | Barline into a column with notes (№18) | reject; the menu entry is also disabled (№18). |
 | 4th column text (№6) | reject with a limit violation; editing surfaces a warning dialog (№35). |
 | Column text longer than 12 characters (№24) | reject with `column-text-too-long`; warning, no truncation or wrapping. |
@@ -152,6 +171,8 @@ Each operation's refusal carries its own `ModelErrorCode`: the UI maps a code to
 - Every note always stores `fret` in 0–24 and a `duration` (№3, №4).
 - Every column text always references a column by `columnId` (№19).
 - Deleting a column always deletes its notes and texts (№19).
+- Deleting a tab line always removes it together with its columns — the column cascade (№19) takes their notes and texts along (№36).
+- A ribbon-line move always preserves the relative order of every other line and always lands as one atomic mutation (№36).
 - The tuning always lives as a list of MIDI note numbers — `[28, 33, 38, 43]` (E1 A1 D2 G2) in v1 (№2).
 - The ribbon always mixes tab lines and text lines in any order, and text lines always stay unattached to notes and columns (№6).
 - The model always leaves measure duration sums unchecked (№18).

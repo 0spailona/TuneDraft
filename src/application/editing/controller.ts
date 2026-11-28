@@ -1,4 +1,4 @@
-// Контроллер редактора (этап 5) — конвейер «интент → мутация модели →
+// Контроллер редактора (этапы 5–6) — конвейер «интент → мутация модели →
 // push undo (№25) → сброс redo (№37) → эффект кармана (№26)».
 // Спеки: docs/specs/domains/editing/README.md (конвейер), data-flow.md
 // (пятистадийный конвейер), cell-and-column-menus.md (отказ не пишет историю).
@@ -14,11 +14,13 @@ import {
   createTabLine,
   createTextLine,
   deleteColumn,
+  deleteLine,
   editColumnText,
   editNoteFret,
   insertColumn,
   insertLine,
   insertNote,
+  moveLine,
   removeNote,
   setBarline,
 } from '../../domain/tabulature/model';
@@ -144,6 +146,42 @@ function runMutation(
       const line = createTextLine(intent.text, gen);
       return insertLine(notebook, line, intent.position);
     }
+    case 'move-line':
+      // Drop drag'а (№36): один жест = один moveLine. Контракты id и позиции
+      // валидирует модель (line-not-found / position-out-of-range) — id здесь
+      // не генерируются, сжигать нечего, дублировать проверки не нужно.
+      return moveLine(notebook, intent.lineId, intent.toPosition);
+    case 'delete-line':
+      // Корзина и «вся строка» в «Удалить выбранное» (№36): deleteLine
+      // уносит строку любого вида, таб-строка — каскадом колонок (№19).
+      return deleteLine(notebook, intent.lineId);
+    case 'delete-selected-columns': {
+      // «Удалить выбранное» (№36): атомарная последовательность каскадных
+      // удалений колонок (№19) — для конвейера это одна мутация (ровно один
+      // undo-шаг №25 и один эффект кармана №26). Пустой список колонок —
+      // отказ до мутаций (та же дисциплина, что у columnCount таб-строки);
+      // первый отказ останавливает последовательность: промежуточные удаления
+      // отбрасываются вместе с локальной копией — тетрадь, история и карман
+      // не тронуты, предупреждение кладёт сам конвейер applyIntent.
+      if (intent.columnIds.length === 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'invalid-notebook',
+            message: '«Удалить выбранное»: список колонок пуст',
+          },
+        };
+      }
+      let current = notebook;
+      for (const columnId of intent.columnIds) {
+        const step = deleteColumn(current, intent.lineId, columnId);
+        if (!step.ok) {
+          return step;
+        }
+        current = step.value;
+      }
+      return { ok: true, value: current };
+    }
   }
 }
 
@@ -170,6 +208,15 @@ function sanitizeSelection(notebook: Notebook, selection: Selection | null): Sel
   if (line === undefined || line.kind !== 'tab') {
     return null;
   }
+  if (selection.kind === 'column-range') {
+    // Диапазон (№36) жив, только если жива КАЖДАЯ его колонка: undo/redo
+    // вернули тетрадь без одной из них — выделение стирается целиком,
+    // иначе «Удалить выбранное» удаляло бы по несуществующим id.
+    const alive = selection.columnIds.every((columnId) =>
+      line.columns.some((column) => column.id === columnId),
+    );
+    return alive ? selection : null;
+  }
   const column = line.columns.find((c) => c.id === selection.columnId);
   if (column === undefined) {
     return null;
@@ -192,6 +239,11 @@ function sanitizeSelection(notebook: Notebook, selection: Selection | null): Sel
  *   разрешены — тулбар (№37) доступен в обоих режимах.
  * - Отказ мутации (ModelResult err) не меняет тетрадь, не пишет историю,
  *   не пишет карман; предупреждение кладётся в состояние.
+ * - No-op мутация (ok, но тетрадь вернулась той же ссылкой — move-line
+ *   «на месте») — «мутации нет» сквозь весь конвейер: ни undo-снимка
+ *   (фантомный шаг съел бы слот окна ≤ 3 и чистил redo), ни кармана,
+ *   состояние возвращается как есть (ADR-0007, решение 3; ревью этапа 6,
+ *   находка 3а) — контракт не держится на единственном слое-отправителе.
  * - Успешная мутация снимает прежнее предупреждение; выделение Entry-уровень
  *   меняет по тапам, а конвейер только санитизирует: ссылки на строки и
  *   колонки, не существующие в получившейся тетради (откат undo/redo,
@@ -246,6 +298,14 @@ export function applyIntent(
       state: { ...state, warning: { code: result.error.code } },
       effects: [],
     };
+  }
+
+  // No-op (ADR-0007, решение 3): ok-результат с той же ссылкой тетради —
+  // «мутации нет» на всём пути конвейера: без undo-снимка (фантомный шаг
+  // занял бы слот окна ≤ 3 и оборвал redo-ветку без видимого изменения),
+  // без эффекта кармана; прежнее предупреждение тоже не тронуто.
+  if (result.value === state.notebook) {
+    return { state, effects: [] };
   }
 
   return {

@@ -1,4 +1,4 @@
-// Юнит-тесты контроллера редактора (этап 5): конвейер «интент → мутация →
+// Юнит-тесты контроллера редактора (этапы 5–6): конвейер «интент → мутация →
 // push undo (№25) → сброс redo (№37) → эффект кармана (№26)», гейтинг
 // режима чтения (№40), отказ без записи истории. Конвенции: ошибки —
 // значения; история — снимки до мутации; jest-глобалы без импорта (R2).
@@ -16,7 +16,7 @@ import {
   insertLine,
   insertNote,
 } from '../../../domain/tabulature/model';
-import type { Notebook, TabLine } from '../../../domain/tabulature/types';
+import type { Notebook, TabLine, TextLine } from '../../../domain/tabulature/types';
 
 // ─── Помощники ──────────────────────────────────────────────────────────────
 
@@ -35,6 +35,24 @@ function baseState(): { state: EditorState; line: TabLine; notebook: Notebook } 
   const line = createTabLine(4, gen);
   nb = must(insertLine(nb, line, 0));
   return { state: initialEditorState(nb, 'edit'), line, notebook: nb };
+}
+
+/** Фикстура «таб / текст / таб» — три строки ленты в режиме правки. */
+function threeLineState(): {
+  state: EditorState;
+  tabA: TabLine;
+  text: TextLine;
+  tabB: TabLine;
+} {
+  const gen = createIdGenerator();
+  let nb = createNotebook('Тестовая', gen);
+  const tabA = createTabLine(4, gen);
+  const text = createTextLine('Припев', gen);
+  const tabB = createTabLine(2, gen);
+  nb = must(insertLine(nb, tabA, 0));
+  nb = must(insertLine(nb, text, 1));
+  nb = must(insertLine(nb, tabB, 2));
+  return { state: initialEditorState(nb, 'edit'), tabA, text, tabB };
 }
 
 /** Фиктивный карман: считает записи и копит тетради (эффект №26). */
@@ -913,6 +931,326 @@ describe('операции строк и текстов (№36, №35)', () => {
   });
 });
 
+// ─── Строки ленты этапа 6: перенос и удаление (№36) ─────────────────────────
+
+/** Интенты новых операций этапа 6 против фикстуры «таб / текст / таб». */
+function stage6Intents(f: ReturnType<typeof threeLineState>): EditorIntent[] {
+  return [
+    { type: 'move-line', lineId: f.tabB.id, toPosition: 0 },
+    { type: 'delete-line', lineId: f.text.id },
+    {
+      type: 'delete-selected-columns',
+      lineId: f.tabB.id,
+      columnIds: [f.tabB.columns[0].id, f.tabB.columns[1].id],
+    },
+  ];
+}
+
+describe('перенос и удаление строк (№36)', () => {
+  it('move-line переносит строку: ровно один undo-шаг и один карман', () => {
+    const { state, tabA, text, tabB } = threeLineState();
+    const pocket = makePocket();
+
+    const moved = apply(state, { type: 'move-line', lineId: tabB.id, toPosition: 0 }, pocket);
+
+    // Порядок ленты: табB / табA / текст — одна перестановка, ссылки живы.
+    expect(moved.notebook.lines.map((l) => l.id)).toEqual([tabB.id, tabA.id, text.id]);
+    expect(moved.notebook.lines[0]).toBe(tabB);
+    expect(moved.warning).toBeNull();
+    expect(moved.history.undo).toHaveLength(1); // ровно один undo-шаг (№25)
+    expect(moved.history.undo[0]).toBe(state.notebook);
+    expect(moved.history.redo).toEqual([]); // redo-ветка чиста (№37)
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(moved.notebook);
+  });
+
+  it('move-line на текущую позицию — no-op: конвейер не пишет ни шага, ни кармана', () => {
+    const { state, text } = threeLineState();
+    const pocket = makePocket();
+
+    const moved = apply(state, { type: 'move-line', lineId: text.id, toPosition: 1 }, pocket);
+
+    // Модель вернула ту же ссылку — «мутации нет» сквозь весь конвейер
+    // (ADR-0007, решение 3; ревью этапа 6, находка 3а): ни undo-шага
+    // (фантомный шаг занял бы слот окна ≤ 3 и оборвал redo), ни кармана;
+    // состояние возвращается той же ссылкой, предупреждение не тронуто.
+    expect(moved.notebook).toBe(state.notebook);
+    expect(moved).toBe(state);
+    expect(moved.history).toBe(state.history);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('move-line с недопустимой позицией — предупреждение position-out-of-range', () => {
+    const { state, tabA } = threeLineState();
+    // 3 строки: после удаления валидны позиции 0..1 — остальное вне диапазона.
+    for (const toPosition of [-1, 3, 2.5, Number.NaN]) {
+      const refused = apply(state, { type: 'move-line', lineId: tabA.id, toPosition }, null);
+      expect(refused.warning?.code).toBe('position-out-of-range');
+      expect(refused.notebook).toBe(state.notebook);
+      expect(refused.history).toBe(state.history);
+    }
+  });
+
+  it('delete-line уносит таб-строку каскадом (№19); ровно один undo возвращает ленту', () => {
+    const { state, tabA, text, tabB } = threeLineState();
+    const pocket = makePocket();
+    // Нота в удаляемой строке — каскад уносит её вместе с колонкой (№19).
+    const withNote = apply(
+      state,
+      {
+        type: 'insert-note',
+        lineId: tabB.id,
+        columnId: tabB.columns[0].id,
+        stringIndex: 0,
+        fret: 9,
+      },
+      pocket,
+    );
+
+    const deleted = apply(withNote, { type: 'delete-line', lineId: tabB.id }, pocket);
+
+    expect(deleted.notebook.lines.map((l) => l.id)).toEqual([tabA.id, text.id]);
+    expect(JSON.stringify(deleted.notebook)).not.toContain(tabB.columns[0].id); // каскад
+    expect(deleted.history.undo).toHaveLength(2); // нота + удаление одним шагом
+    expect(deleted.history.undo[1]).toBe(withNote.notebook);
+    expect(pocket.writes).toHaveLength(2);
+
+    const restored = apply(deleted, { type: 'undo' }, null);
+    expect(restored.notebook).toBe(withNote.notebook); // вся лента одним шагом (№25)
+  });
+
+  it('delete-line последней строки даёт валидную пустую ленту (№6)', () => {
+    const { state, line } = baseState();
+    const s = apply(state, { type: 'delete-line', lineId: line.id }, null);
+    expect(s.notebook.lines).toHaveLength(0);
+    expect(s.history.undo).toHaveLength(1);
+    expect(canUndo(s.history)).toBe(true);
+  });
+
+  it('delete-line неизвестной строки — предупреждение line-not-found без мутации', () => {
+    const { state } = threeLineState();
+    const pocket = makePocket();
+    const refused = apply(state, { type: 'delete-line', lineId: 'no-such-line' }, pocket);
+    expect(refused.warning?.code).toBe('line-not-found');
+    expect(refused.notebook).toBe(state.notebook);
+    expect(refused.history).toBe(state.history);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('delete-selected-columns удаляет такт: две колонки — один undo-шаг и один карман', () => {
+    const { state, line } = baseState();
+    const pocket = makePocket();
+    // Текст колонке 0 — каскад удаления уносит и его (№19).
+    const withText = apply(
+      state,
+      { type: 'add-column-text', lineId: line.id, columnId: line.columns[0].id, text: 'медленно' },
+      pocket,
+    );
+
+    const deleted = apply(
+      withText,
+      {
+        type: 'delete-selected-columns',
+        lineId: line.id,
+        columnIds: [line.columns[0].id, line.columns[1].id],
+      },
+      pocket,
+    );
+
+    const cols = (deleted.notebook.lines[0] as TabLine).columns;
+    expect(cols.map((c) => c.id)).toEqual([line.columns[2].id, line.columns[3].id]);
+    expect(deleted.history.undo).toHaveLength(2); // текст + такт одним шагом (№25)
+    expect(deleted.history.undo[1]).toBe(withText.notebook);
+    expect(pocket.writes).toHaveLength(2); // один эффект кармана на интент (№26)
+
+    // Один undo возвращает обе колонки с текстом; redo снова их снимает.
+    const restored = apply(deleted, { type: 'undo' }, null);
+    expect(restored.notebook).toBe(withText.notebook);
+    const back = apply(restored, { type: 'redo' }, null);
+    expect(back.notebook).toBe(deleted.notebook);
+  });
+
+  it('такт между чертами удаляется перечислением его колонок (№36, №18)', () => {
+    const { state, line } = baseState();
+    // Черта в колонке 1: такт «до черты» — колонка 0.
+    const barred = apply(
+      state,
+      { type: 'set-barline', lineId: line.id, columnId: line.columns[1].id },
+      null,
+    );
+    const s = apply(
+      barred,
+      {
+        type: 'delete-selected-columns',
+        lineId: line.id,
+        columnIds: [line.columns[0].id],
+      },
+      null,
+    );
+    const cols = (s.notebook.lines[0] as TabLine).columns;
+    expect(cols.map((c) => c.id)).toEqual([
+      line.columns[1].id,
+      line.columns[2].id,
+      line.columns[3].id,
+    ]);
+    expect(cols[0].kind).toBe('barline'); // черта цела
+    expect(s.history.undo).toHaveLength(2); // черта + такт одним шагом
+  });
+
+  it('delete-selected-columns с отказом в середине — всё отменяется (all-or-nothing)', () => {
+    const { state, line } = baseState();
+    const pocket = makePocket();
+    const refused = apply(
+      state,
+      {
+        type: 'delete-selected-columns',
+        lineId: line.id,
+        columnIds: [line.columns[0].id, 'no-such-column'],
+      },
+      pocket,
+    );
+    expect(refused.warning?.code).toBe('column-not-found');
+    expect(refused.notebook).toBe(state.notebook); // первое удаление отброшено
+    expect(refused.history).toBe(state.history); // история не пишется
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('пустой список колонок — отказ invalid-notebook до мутаций', () => {
+    const { state, line } = baseState();
+    const refused = apply(
+      state,
+      { type: 'delete-selected-columns', lineId: line.id, columnIds: [] },
+      null,
+    );
+    expect(refused.warning?.code).toBe('invalid-notebook');
+    expect(refused.notebook).toBe(state.notebook);
+    expect(refused.history).toBe(state.history);
+  });
+});
+
+describe('новые интенты строк: история, redo и гейтинг (№25, №37, №40)', () => {
+  it('каждый новый интент пишет ровно один undo-шаг и обрывает redo-ветку (№25, №37)', () => {
+    for (const kind of [0, 1, 2] as const) {
+      const f = threeLineState();
+      const pocket = makePocket();
+      // Прошлое в истории: мутация + undo — redo-ветка жива.
+      let s = apply(
+        f.state,
+        {
+          type: 'insert-note',
+          lineId: f.tabA.id,
+          columnId: f.tabA.columns[0].id,
+          stringIndex: 0,
+          fret: 4,
+        },
+        pocket,
+      );
+      s = apply(s, { type: 'undo' }, pocket);
+      expect(canRedo(s.history)).toBe(true);
+      const undoBefore = s.history.undo.length;
+
+      const next = apply(s, stage6Intents(f)[kind], pocket);
+      expect(next.warning).toBeNull();
+      expect(next.history.redo).toEqual([]); // новая мутация обрывает redo (№37)
+      expect(next.history.undo).toHaveLength(undoBefore + 1); // ровно один шаг (№25)
+      expect(next.history.undo[next.history.undo.length - 1]).toBe(s.notebook);
+      expect(pocket.writes).toHaveLength(3); // нота + undo-откат + новая мутация
+    }
+  });
+
+  it('смешанные новые интенты держат глубину ≤ 3 (№25): вытеснение и ровно три undo', () => {
+    const f = threeLineState();
+    const pocket = makePocket();
+    let s = f.state;
+    s = apply(s, { type: 'move-line', lineId: f.tabB.id, toPosition: 0 }, pocket);
+    const n1 = s.notebook;
+    s = apply(s, { type: 'move-line', lineId: f.text.id, toPosition: 0 }, pocket);
+    const n2 = s.notebook;
+    s = apply(s, { type: 'delete-line', lineId: f.tabB.id }, pocket);
+    const n3 = s.notebook;
+    s = apply(
+      s,
+      {
+        type: 'delete-selected-columns',
+        lineId: f.tabA.id,
+        columnIds: [f.tabA.columns[0].id, f.tabA.columns[1].id],
+      },
+      pocket,
+    );
+
+    expect(s.history.undo).toHaveLength(MAX_HISTORY_DEPTH); // старейший вытеснен (№25)
+    // Ровно три undo: n4 → n3 → n2 → n1; четвёртый — no-op.
+    let cur = s;
+    const restores: Notebook[] = [];
+    for (let i = 0; i < 4; i++) {
+      const prev = cur;
+      cur = apply(cur, { type: 'undo' }, pocket);
+      if (cur !== prev) {
+        restores.push(cur.notebook);
+      }
+    }
+    expect(restores).toEqual([n3, n2, n1]);
+    expect(cur.notebook).toBe(n1);
+    // Такт одним шагом: первый undo возвращает обе колонки (атомарность, №25).
+    expect((restores[0].lines[1] as TabLine).columns).toHaveLength(4);
+    expect(pocket.writes).toHaveLength(7); // 4 мутации + 3 отката (№26)
+  });
+
+  it('в режиме чтения все новые интенты строк заглушены гейтингом (№40)', () => {
+    for (const kind of [0, 1, 2] as const) {
+      const f = threeLineState();
+      const readState: EditorState = { ...f.state, mode: 'read' };
+      const pocket = makePocket();
+      const s = apply(readState, stage6Intents(f)[kind], pocket);
+      expect(s).toBe(readState); // состояние не менялось вовсе — ввод игнорируется
+      expect(pocket.writes).toHaveLength(0);
+    }
+  });
+});
+
+describe('выделение и новые интенты строк (ревью ST-5, 5в)', () => {
+  it('delete-line стирает выделение удалённой строки', () => {
+    const f = threeLineState();
+    const selected: EditorState = {
+      ...f.state,
+      selection: { kind: 'column', lineId: f.tabB.id, columnId: f.tabB.columns[0].id },
+    };
+    const s = apply(selected, { type: 'delete-line', lineId: f.tabB.id }, null);
+    expect(s.selection).toBeNull(); // «призрачное» меню не доходит до экрана
+  });
+
+  it('delete-selected-columns стирает выделение удалённой колонки', () => {
+    const { state, line } = baseState();
+    const selected: EditorState = {
+      ...state,
+      selection: { kind: 'column', lineId: line.id, columnId: line.columns[1].id },
+    };
+    const s = apply(
+      selected,
+      {
+        type: 'delete-selected-columns',
+        lineId: line.id,
+        columnIds: [line.columns[1].id, line.columns[2].id],
+      },
+      null,
+    );
+    expect(s.selection).toBeNull();
+  });
+
+  it('move-line сохраняет валидное выделение — строка жива после переноса', () => {
+    const f = threeLineState();
+    const selection = {
+      kind: 'cell',
+      lineId: f.tabA.id,
+      columnId: f.tabA.columns[2].id,
+      stringIndex: 1,
+    } as const;
+    const selected: EditorState = { ...f.state, selection };
+    const s = apply(selected, { type: 'move-line', lineId: f.tabA.id, toPosition: 2 }, null);
+    expect(s.selection).toEqual(selection);
+  });
+});
+
 // ─── Детерминизм конвейера (R6, №19; 2-й тур ревью ST-5, находка 7) ─────────
 
 describe('детерминизм конвейера (R6, №19)', () => {
@@ -1188,5 +1526,116 @@ describe('выделение и initialEditorState', () => {
     expect(s.warning).toBeNull();
     expect(s.history.undo).toEqual([]);
     expect(s.history.redo).toEqual([]);
+  });
+});
+
+describe('выделение-диапазон колонок (№36, путь 2): санитизация', () => {
+  it('успешная мутация сохраняет диапазон из живых колонок', () => {
+    const { state, line } = baseState();
+    const withRange: EditorState = {
+      ...state,
+      selection: {
+        kind: 'column-range',
+        lineId: line.id,
+        columnIds: [line.columns[0].id, line.columns[1].id],
+      },
+    };
+    const s = apply(withRange, { type: 'insert-tab-line', position: 1, columnCount: 2 }, null);
+    // Чужая строка вставлена — обе колонки диапазона живы, выделение цело:
+    // drag-выделение не гаснет от посторонних действий.
+    expect(s.selection).toEqual(withRange.selection);
+  });
+
+  it('мутация стирает диапазон с колонкой, которой нет в тетради (5в: без призраков)', () => {
+    const { state, line } = baseState();
+    const ghostRange: EditorState = {
+      ...state,
+      selection: {
+        kind: 'column-range',
+        lineId: line.id,
+        columnIds: [line.columns[0].id, 'ghost-column'],
+      },
+    };
+    const s = apply(ghostRange, { type: 'insert-tab-line', position: 1, columnCount: 2 }, null);
+    // Диапазон жив, только если жива КАЖДАЯ колонка — иначе «Удалить
+    // выбранное» удаляло бы по несуществующему id.
+    expect(s.selection).toBeNull();
+  });
+
+  it('undo стирает диапазон, включавший вставленную колонку (откат — колонок нет)', () => {
+    const { state, line } = baseState();
+    const s1 = apply(
+      state,
+      {
+        type: 'insert-column',
+        lineId: line.id,
+        columnId: line.columns[0].id,
+        side: 'right',
+      },
+      null,
+    );
+    const s1Line = s1.notebook.lines.find((l) => l.id === line.id);
+    if (s1Line === undefined || s1Line.kind !== 'tab') {
+      throw new Error('тест сломан: строка не читается после вставки колонки');
+    }
+    // Диапазон захватывает вставленную колонку (s1Line.columns[1]) и соседа.
+    const withRange: EditorState = {
+      ...s1,
+      selection: {
+        kind: 'column-range',
+        lineId: line.id,
+        columnIds: [s1Line.columns[1].id, s1Line.columns[2].id],
+      },
+    };
+    const s2 = apply(withRange, { type: 'undo' }, null);
+    // Откат убрал вставленную колонку — диапазон стирается целиком.
+    expect(s2.selection).toBeNull();
+  });
+
+  it('undo/redo хранят диапазон из живых колонок (санитизация симметрична)', () => {
+    const { state, line } = baseState();
+    const s1 = apply(
+      state,
+      {
+        type: 'insert-column',
+        lineId: line.id,
+        columnId: line.columns[0].id,
+        side: 'right',
+      },
+      null,
+    );
+    const s1Line = s1.notebook.lines.find((l) => l.id === line.id);
+    if (s1Line === undefined || s1Line.kind !== 'tab') {
+      throw new Error('тест сломан: строка не читается после вставки колонки');
+    }
+    // Диапазон из колонок, живых в ОБЕХ версиях тетради (до и после вставки).
+    const survivors = [s1Line.columns[2].id, s1Line.columns[3].id];
+    const withRange: EditorState = {
+      ...s1,
+      selection: { kind: 'column-range', lineId: line.id, columnIds: survivors },
+    };
+    const s2 = apply(withRange, { type: 'undo' }, null);
+    expect(s2.selection).toEqual({
+      kind: 'column-range',
+      lineId: line.id,
+      columnIds: survivors,
+    });
+    const s3 = apply(s2, { type: 'redo' }, null);
+    expect(s3.selection).toEqual({
+      kind: 'column-range',
+      lineId: line.id,
+      columnIds: survivors,
+    });
+  });
+
+  it('диапазон на текст-строке стирается — санитизация требует таб-строку', () => {
+    const { state, text } = threeLineState();
+    const withRange: EditorState = {
+      ...state,
+      selection: { kind: 'column-range', lineId: text.id, columnIds: [text.id] },
+    };
+    const s = apply(withRange, { type: 'insert-tab-line', position: 3, columnCount: 1 }, null);
+    // Выделение-диапазон к текст-строке не применяется (№36) — стирается.
+    expect(s.selection).toBeNull();
   });
 });

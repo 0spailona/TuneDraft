@@ -14,11 +14,13 @@ import {
   createTabLine,
   createTextLine,
   deleteColumn,
+  deleteLine,
   editColumnText,
   editNoteFret,
   insertColumn,
   insertLine,
   insertNote,
+  moveLine,
   removeColumnText,
   removeNote,
   setBarline,
@@ -1012,5 +1014,199 @@ describe('insertLine: повторная вставка той же ссылки
     const restored = must(insertLine(rollback, fresh, 0));
     expect(restored.lines).toHaveLength(1);
     expect(restored.lines[0].id).toBe(fresh.id);
+  });
+});
+
+// ─── Удаление строк ленты (№36) ────────────────────────────────────────────
+
+describe('deleteLine: удаление строк ленты (№36)', () => {
+  /** Лента [текст, таб, текст]: таб-строка с нотой и текстом колонки (№19). */
+  function ribbon(): { nb: Notebook; before: RibbonLine; tab: TabLine; after: RibbonLine } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Лента', gen);
+    nb = must(insertLine(nb, createTextLine('до', gen), 0));
+    nb = must(insertLine(nb, createTabLine(4, gen), 1));
+    nb = must(insertLine(nb, createTextLine('после', gen), 2));
+    const tab = nb.lines[1] as TabLine;
+    nb = must(
+      insertNote(nb, { lineId: tab.id, columnId: columnId(tab, 0), stringIndex: 0 }, 3, gen),
+    );
+    nb = must(addColumnText(nb, tab.id, columnId(tab, 1), 'уходит', gen));
+    return { nb, before: nb.lines[0], tab: nb.lines[1] as TabLine, after: nb.lines[2] };
+  }
+
+  it('удаляет текст-строку: остальные строки не задеты, те же ссылки (№6)', () => {
+    const { nb, before, tab, after } = ribbon();
+    const beforeJson = JSON.stringify(nb);
+    const res = deleteLine(nb, before.id);
+    expectOk(res);
+    expect(res.value.lines.map((l) => l.id)).toEqual([tab.id, after.id]);
+    // Соседние строки — те же ссылки: копируется только массив ленты.
+    expect(res.value.lines[0]).toBe(tab);
+    expect(res.value.lines[1]).toBe(after);
+    // Иммутабельность: исходная тетрадь не меняется (JSON-пин).
+    expect(JSON.stringify(nb)).toBe(beforeJson);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('удаляет таб-строку целиком: колонки, ноты и тексты уходят каскадом (№19, №36)', () => {
+    const nb = demoNotebookFixture();
+    const victim = nb.lines[1] as TabLine; // таб-строка A: ноты, черты, 2 текста
+    expect(victim.kind).toBe('tab');
+    const noteIds = victim.columns.flatMap((c) => c.notes.map((n) => n.id));
+    const textIds = victim.texts.map((t) => t.id);
+    expect(noteIds.length).toBeGreaterThan(0);
+    expect(textIds.length).toBeGreaterThan(0);
+    const before = JSON.stringify(nb);
+    const res = deleteLine(nb, victim.id);
+    expectOk(res);
+    // Строка ушла целиком: ни один id её содержимого не живёт в новой тетради.
+    const alive = new Set<string>([res.value.id]);
+    for (const l of res.value.lines) {
+      alive.add(l.id);
+      if (l.kind === 'tab') {
+        for (const c of l.columns) {
+          alive.add(c.id);
+          for (const n of c.notes) alive.add(n.id);
+        }
+        for (const t of l.texts) alive.add(t.id);
+      }
+    }
+    expect(res.value.lines.some((l) => l.id === victim.id)).toBe(false);
+    for (const id of [...noteIds, ...textIds]) {
+      expect(alive.has(id)).toBe(false);
+    }
+    // Текст-строки не задеты (№6) — те же ссылки.
+    const textsBefore = nb.lines.filter((l) => l.kind === 'text');
+    const textsAfter = res.value.lines.filter((l) => l.kind === 'text');
+    expect(textsAfter).toHaveLength(textsBefore.length);
+    textsAfter.forEach((l, i) => expect(l).toBe(textsBefore[i]));
+    // Оставшаяся таб-строка B не задета — та же ссылка.
+    const tabB = nb.lines.find((l): l is TabLine => l.kind === 'tab' && l.id !== victim.id);
+    expect(tabB).toBeDefined();
+    expect(res.value.lines.find((l) => l.id === tabB?.id)).toBe(tabB);
+    // Иммутабельность: исходная тетрадь не меняется (JSON-пин).
+    expect(JSON.stringify(nb)).toBe(before);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('удаление последней строки даёт валидную пустую ленту (№6)', () => {
+    const { nb, line } = baseNotebook();
+    const res = deleteLine(nb, line.id);
+    expectOk(res);
+    expect(res.value.lines).toEqual([]);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('последовательное удаление всех строк завершается валидной пустой лентой', () => {
+    let cur = demoNotebookFixture();
+    const snapshot = cur.lines;
+    for (const l of snapshot) {
+      cur = must(deleteLine(cur, l.id));
+    }
+    expect(cur.lines).toEqual([]);
+    expectOk(validateNotebook(cur));
+  });
+
+  it('неизвестный id — отказ line-not-found', () => {
+    const { nb } = baseNotebook();
+    expectErr(deleteLine(nb, 'tl-nope'), 'line-not-found');
+    expectErr(deleteLine(nb, 'tx-nope'), 'line-not-found');
+  });
+});
+
+// ─── Перемещение строк ленты (№36) ─────────────────────────────────────────
+
+describe('moveLine: перестановка строк ленты (№36)', () => {
+  /** Лента [a, b, c] из трёх текст-строк. */
+  function abc(): { nb: Notebook; a: RibbonLine; b: RibbonLine; c: RibbonLine } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Лента', gen);
+    nb = must(insertLine(nb, createTextLine('a', gen), 0));
+    nb = must(insertLine(nb, createTextLine('b', gen), 1));
+    nb = must(insertLine(nb, createTextLine('c', gen), 2));
+    return { nb, a: nb.lines[0], b: nb.lines[1], c: nb.lines[2] };
+  }
+
+  it('перемещает последнюю строку наверх: порядок остальных сохранён, одна перестановка', () => {
+    const { nb, a, b, c } = abc();
+    const res = moveLine(nb, c.id, 0);
+    expectOk(res);
+    expect(res.value.lines.map((l) => l.id)).toEqual([c.id, a.id, b.id]);
+    // Ровно одна перестановка: длина и состав ленты не изменились.
+    expect(res.value.lines).toHaveLength(3);
+    // Перемещённая строка и соседи — те же ссылки.
+    expect(res.value.lines[0]).toBe(c);
+    expect(res.value.lines[1]).toBe(a);
+    expect(res.value.lines[2]).toBe(b);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('перемещает первую строку в конец (toPosition = lines.length - 1)', () => {
+    const { nb, a, b, c } = abc();
+    const res = moveLine(nb, a.id, nb.lines.length - 1);
+    expectOk(res);
+    expect(res.value.lines.map((l) => l.id)).toEqual([b.id, c.id, a.id]);
+  });
+
+  it('перемещает среднюю строку наверх: относительный порядок остальных сохранён', () => {
+    const { nb, a, b, c } = abc();
+    const res = moveLine(nb, b.id, 0);
+    expectOk(res);
+    // a и c не меняются местами — семантика remove-then-insert (№36).
+    expect(res.value.lines.map((l) => l.id)).toEqual([b.id, a.id, c.id]);
+  });
+
+  it('перемещает таб-строку между текст-строками (лента смешанных видов, №6)', () => {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Лента', gen);
+    nb = must(insertLine(nb, createTextLine('вверх', gen), 0));
+    nb = must(insertLine(nb, createTabLine(2, gen), 1));
+    nb = must(insertLine(nb, createTextLine('вниз', gen), 2));
+    const tab = nb.lines[1] as TabLine;
+    const down = nb.lines[2];
+    const res = moveLine(nb, tab.id, 2);
+    expectOk(res);
+    expect(res.value.lines.map((l) => l.id)).toEqual([nb.lines[0].id, down.id, tab.id]);
+    expect(res.value.lines[2]).toBe(tab);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('toPosition вне диапазона 0..lines.length - 1 или не целое — отказ position-out-of-range', () => {
+    const { nb } = abc();
+    // Диапазон после удаления строки: 0..2 для ленты из 3 строк (№36).
+    for (const bad of [-1, 3, 100, 0.5, NaN]) {
+      expectErr(moveLine(nb, nb.lines[0].id, bad), 'position-out-of-range');
+    }
+  });
+
+  it('одна строка в ленте: валидна только позиция 0', () => {
+    const { nb, line } = baseNotebook();
+    expectErr(moveLine(nb, line.id, 1), 'position-out-of-range');
+    expectOk(moveLine(nb, line.id, 0));
+  });
+
+  it('неизвестный id — отказ line-not-found', () => {
+    const { nb } = abc();
+    expectErr(moveLine(nb, 'tx-nope', 0), 'line-not-found');
+  });
+
+  it('toPosition == текущий индекс — валидный no-op: тетрадь структурно без изменений', () => {
+    const { nb, a, b, c } = abc();
+    const before = JSON.stringify(nb);
+    const res = moveLine(nb, b.id, 1);
+    expectOk(res);
+    expect(res.value.lines.map((l) => l.id)).toEqual([a.id, b.id, c.id]);
+    expect(JSON.stringify(res.value)).toBe(before);
+  });
+
+  it('иммутабельность: исходная тетрадь не меняется (JSON-пин)', () => {
+    const { nb, a, c } = abc();
+    const before = JSON.stringify(nb);
+    const res = moveLine(nb, c.id, 0);
+    expectOk(res);
+    expect(JSON.stringify(nb)).toBe(before);
+    // Незадетая строка — та же ссылка.
+    expect(res.value.lines.find((l) => l.id === a.id)).toBe(a);
   });
 });

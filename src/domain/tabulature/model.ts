@@ -2,9 +2,9 @@
 // ошибки — значения, не исключения (EXECUTE-конвенция data-flow.md).
 // Инварианты и правила: docs/specs/domains/tabulature/notebook-model.md.
 // Слой Domain (R1): без I/O и фреймворков; id-генератор передаётся явно (R6).
-// Вставка строк ленты — контракт insertLine с этапа 5 (editing, №36);
-// перемещение/удаление строк, undo-история (№25) и запись в карман (№26) —
-// этап 6 и слои Application/Infrastructure.
+// Строки ленты — мутации модели: insertLine (этап 5, editing), deleteLine
+// и moveLine (№36); undo-история (№25) и запись в карман (№26) — слои
+// Application/Infrastructure.
 
 import type {
   Column,
@@ -110,6 +110,62 @@ export function insertLine(
   }
   const lines = [...notebook.lines];
   lines.splice(position, 0, line);
+  return ok({ ...notebook, lines });
+}
+
+/**
+ * Удаляет строку ленты целиком по id — единственный путь удаления строк
+ * для runtime-кода (№36: лонг-тап-корзина и случай целой строки
+ * «Удалить выбранное»). id адресует строку любого вида: таб-строка уходит
+ * вместе с колонками, каскад колонок (№19) уносит их ноты и тексты;
+ * текст-строки не задеты (№6). Удаление последней строки даёт валидную
+ * пустую ленту — validateNotebook принимает lines: [] (№6), пустота
+ * отказом не служит. Отказ: id не живёт в ленте — line-not-found
+ * (код каталога, прежний смысл). Иммутабельно (EXECUTE, data-flow.md).
+ */
+export function deleteLine(notebook: Notebook, lineId: string): ModelResult<Notebook> {
+  const index = notebook.lines.findIndex((l) => l.id === lineId);
+  if (index === -1) {
+    return err('line-not-found', `строка «${lineId}» не найдена в ленте`);
+  }
+  const lines = notebook.lines.filter((_, i) => i !== index);
+  return ok({ ...notebook, lines });
+}
+
+/**
+ * Перемещает строку ленты по позиции — единственный путь перестановки строк
+ * для runtime-кода (№36: один drag-drop = ровно один moveLine; дроп мимо
+ * ленты не вызывает его вовсе). toPosition — целевой индекс, отсчитанный
+ * по ленте после удаления строки: 0 — самый верх, lines.length - 1 — зазор
+ * после текущей последней строки (нумерация зазоров драга). Перемещение
+ * атомарно — remove-then-insert: относительный порядок остальных строк
+ * сохранён, undo-история (№25) записывает одну мутацию, не две.
+ * toPosition, равный текущему индексу строки, — валидный no-op: тетрадь
+ * структурно не меняется. Отказы: id не живёт в ленте — line-not-found;
+ * toPosition не целое вне 0..lines.length - 1 — position-out-of-range.
+ * Иммутабельно (EXECUTE, data-flow.md).
+ */
+export function moveLine(
+  notebook: Notebook,
+  lineId: string,
+  toPosition: number,
+): ModelResult<Notebook> {
+  const from = notebook.lines.findIndex((l) => l.id === lineId);
+  if (from === -1) {
+    return err('line-not-found', `строка «${lineId}» не найдена в ленте`);
+  }
+  const last = notebook.lines.length - 1;
+  if (!Number.isInteger(toPosition) || toPosition < 0 || toPosition > last) {
+    return err(
+      'position-out-of-range',
+      `позиция ${String(toPosition)} вне диапазона 0..${String(last)} (№36)`,
+    );
+  }
+  if (toPosition === from) {
+    return ok(notebook);
+  }
+  const lines = notebook.lines.filter((_, i) => i !== from);
+  lines.splice(toPosition, 0, notebook.lines[from]);
   return ok({ ...notebook, lines });
 }
 

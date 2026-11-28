@@ -6,7 +6,7 @@
 // Слой Infrastructure (rendering): локальный словарь rendering поверх domain-id
 // (№19); application-типов нет (R3: инфраструктура не импортирует вверх).
 
-import type { HitZone, HitZoneTarget, NotebookDrawPlan, PxRect } from './plan';
+import type { HitZone, HitZoneTarget, NotebookDrawPlan, PxRect, RowHandleZone } from './plan';
 
 /**
  * Результат hit-теста: цель, вычисленная ПЛАНОМ (не приложением) — ячейка или
@@ -69,4 +69,25 @@ export function hitTestPlan(plan: NotebookDrawPlan, point: HitTestPoint): HitTes
  */
 export function hitTestPlanAll(plan: NotebookDrawPlan, point: HitTestPoint): readonly HitZone[] {
   return plan.hitZones.filter((zone) => contains(zone.rect, point));
+}
+
+/**
+ * Hit-тест ручки строки (№36): точка в прямоугольнике ручки (ключ 𝄢 таб-строки
+ * или полоска текст-строки — plan.rowHandles) → зона ручки; мимо всех ручек —
+ * null. Отдельно от hitTestPlan: ручка не является зоной выделения (№5) — тап
+ * и лонг-тап по ней обслуживает жестовый слой drag'а (№36), а не выбор цели.
+ * Порядок проверки — порядок построения ленты; ручки не перекрываются
+ * (системы одной таб-строки стекаются вертикально, полосы строк — тоже),
+ * «первая содержащая» однозначна. Детерминирована (№14).
+ */
+export function hitTestRowHandle(
+  plan: NotebookDrawPlan,
+  point: HitTestPoint,
+): RowHandleZone | null {
+  for (const handle of plan.rowHandles) {
+    if (contains(handle.rect, point)) {
+      return handle;
+    }
+  }
+  return null;
 }

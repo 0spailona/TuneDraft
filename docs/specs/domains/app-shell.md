@@ -1,6 +1,6 @@
 # App Shell
 
-> **Editor screen landed** (roadmap stage 5: editing controller + `components/editor/`, [ADR-0006](../decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md); earlier: stages 1 and 4 — Expo scaffold + `src/` skeleton, [ADR-0003](../decisions/0003-src-layer-directories.md); draw plan + Skia executor, [ADR-0005](../decisions/0005-screen-renderer-draw-plan-and-skia-executor.md)). Claims about implemented code below are verified against the tree; claims about features not yet built (Library screen, Save/Close/PDF actions, virtualization, drag gestures) still carry `<!-- TODO: verify -->` markers. Decision references `(№NN)` point to [КАРТА-ПРОЕКТА.md](../../КАРТА-ПРОЕКТА.md).
+> **Editor screen landed** (roadmap stage 5: editing controller + `components/editor/`, [ADR-0006](../decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md); stage 6: ribbon drag/trash, range selection, scroll window — the editing and rendering domains, [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md); earlier: stages 1 and 4 — Expo scaffold + `src/` skeleton, [ADR-0003](../decisions/0003-src-layer-directories.md); draw plan + Skia executor, [ADR-0005](../decisions/0005-screen-renderer-draw-plan-and-skia-executor.md)). Claims about implemented code below are verified against the tree; claims about features not yet built (Library screen, Save/Close/PDF actions) still carry `<!-- TODO: verify -->` markers. Decision references `(№NN)` point to [КАРТА-ПРОЕКТА.md](../../КАРТА-ПРОЕКТА.md).
 
 ## Purpose
 
@@ -8,7 +8,7 @@ The app shell is the outermost runtime layer of TuneDraft: it owns screen naviga
 
 ## Key Files
 
-- `App.tsx` — root component (Expo entry point); pure wiring (R4): `GestureHandlerRootView` + `EditorScreen` with the demo notebook fixture (`demoNotebookFixture(idGen)`) opened in Edit mode (№40: a new notebook opens in Edit) and the width from `useWindowDimensions` — rotation re-runs layout and plan at the new width, the model stays fixed (№23). ONE `createIdGenerator()` per notebook (R6): the same `idGen` builds the fixture and goes to `EditorScreen` as a prop — edit-mode inserts continue the counter after the fixture (a screen-local counter restarted at 1 and collided with fixture ids: the 2nd text insert was refused `line-id-duplicate`; regression: notebook-model.test.ts «фикстура и правка на одном генераторе»). Library navigation, save/close confirm flows land in stages 6–7. <!-- TODO: verify when stage-6/7 shell code lands -->
+- `App.tsx` — root component (Expo entry point); pure wiring (R4): `GestureHandlerRootView` + `EditorScreen` with the demo notebook fixture (`demoNotebookFixture(idGen)`) opened in Edit mode (№40: a new notebook opens in Edit) and the width from `useWindowDimensions` — rotation re-runs layout and plan at the new width, the model stays fixed (№23). ONE `createIdGenerator()` per notebook (R6): the same `idGen` builds the fixture and goes to `EditorScreen` as a prop — edit-mode inserts continue the counter after the fixture (a screen-local counter restarted at 1 and collided with fixture ids: the 2nd text insert was refused `line-id-duplicate`; regression: notebook-model.test.ts «фикстура и правка на одном генераторе»). Library navigation and the save/close confirm flows land in stage 7. <!-- TODO: verify when stage-7 shell code lands -->
 - `index.ts` — component registration (`registerRootComponent`), wiring only (R4).
 - `components/editor/EditorScreen.tsx` — the editor screen (stage 5, Entry glue per ADR-0006): toolbar №37 (Save/Undo/Redo render in Edit mode only per №40 — acceptance 2026-11-09; Close/Export PDF render in both modes; Save/Close/PDF stay disabled until stages 7–8; Undo/Redo wire `canUndo`/`canRedo` enablement), the «Править»/«Чтение» mode switch №40 (mode change clears the selection; in Read mode taps open no panels and Save/Undo/Redo are not rendered), tap → hit-test dispatch, bottom panels (№21, №35, №36), warning strip mapping model error codes to dictionary strings (№31). Screen root carries `paddingTop: StatusBar.currentHeight` — Android 15 edge-to-edge draws the app under the status bar, and without the inset the upper half of the №37 toolbar is swallowed by the status bar (untappable "dead zone"; found 2026-11-09). The same rule applies to the bottom: root `paddingBottom: 56` compensates the Android 12+ tablet taskbar (56dp; `navigationBarBackground` occupies 1488–1600px at density 320) — without it the edit-mode bottom controls (№36 «+», row-type picker, fret panel, column menu) sit entirely under the taskbar and are invisible/untappable ("no + sign in any mode", found 2026-11-09; the same defect was logged as an environment note in the 26.10 smoke run). `react-native-safe-area-context` is not installed; replace both hand-compensations with real insets if it gets introduced.
 - `components/editor/FretPanel.tsx`, `components/editor/ColumnMenu.tsx` — the bottom-panel menus (№21, №35).
@@ -48,7 +48,7 @@ export type EditMode = 'read' | 'edit';                  // №40
 export interface EditorState { /* notebook, mode, selection, warning, history */ }
 ```
 
-Screen/navigation types beyond `EditMode` (Library ↔ Editor state, Back contract) land with stages 6–7. <!-- TODO: verify when stage-6/7 shell code lands -->
+Screen/navigation types beyond `EditMode` (Library ↔ Editor state, Back contract) land with stage 7. <!-- TODO: verify when stage-7 shell code lands -->
 
 ## Flow
 
@@ -75,7 +75,7 @@ Current flow (stage 5: editor screen on the demo notebook):
         rendered in a ScrollView — the notebook «как тетрадь» (№14, №23)
 ```
 
-Planned shell flow (stages 6–7; Library not built yet):
+Planned shell flow (stage 7; Library not built yet — the editing and rendering sides of stages 5–6 are landed):
 
 ```
  app launch ──▶ LIBRARY (start screen, №39)
@@ -100,18 +100,18 @@ Toolbar action dispatch (every action follows the five-stage pipeline of [archit
    - **Undo ↶ / Redo ↷** → editing domain history, up to 3 steps (№25, №37) — dispatched as controller intents; live in stage 5.
    - **Save** and **Close** → storage domain (file write / pocket cleanup per №26); rendered disabled until stage 7. <!-- TODO: verify when stage-7 storage code lands -->
    - **Export PDF** → rendering domain; rendered disabled until stage 8. <!-- TODO: verify when stage-8 export code lands -->
-3. The shell re-renders the affected strip region from layout-engine output inside the virtualization window (№28). <!-- TODO: verify when stage-6 virtualization code lands -->
+3. The screen re-renders the affected strip region inside the virtualization window (№28): the rendering canvas re-slices the draw plan on scroll (`computeDrawWindow` — reserve margin of one viewport height per side — and `applyDrawWindow`, [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md)); the shell computes no geometry (R4).
 
 ## Invariants
 
 - The Library screen is always the start screen of the application (№39). <!-- TODO: verify when stage-7 library code lands -->
-- System Back in the editor always acts as "Close" and always raises the save confirmation before leaving (№26, №39). <!-- TODO: verify when stage-6/7 shell code lands -->
+- System Back in the editor always acts as "Close" and always raises the save confirmation before leaving (№26, №39). <!-- TODO: verify when stage-7 shell code lands -->
 - System Back on the Library screen always exits the application (№39). <!-- TODO: verify when stage-7 library code lands -->
 - Exactly one notebook is open at a time, in exactly one mode, Read or Edit (№26, №40).
 - A newly created notebook always opens directly in Edit mode (№40).
 - Input menus, panels, and the Save/Undo/Redo toolbar buttons appear only while the editor is in Edit mode (№40; verified: `EditorScreen` gates panels, tap handling, and those buttons on the mode — acceptance 2026-11-09).
 - The editor toolbar always exposes Close and Export PDF in both modes; Save, Undo, and Redo are always present in Edit mode and never rendered in Read mode (№37, №40). The controller keeps accepting undo/redo intents in either mode (ADR-0006) — the screen simply does not offer them in Read mode.
-- The rendered strip always draws only the virtualization window — visible rows plus a reserve margin around the screen — and always leaves the rest of the document undrawn (№28). <!-- TODO: verify when stage-6 virtualization code lands -->
+- The rendered strip always draws only the virtualization window — the rows intersecting the viewport plus a reserve margin of one viewport height per side — and always leaves the rest of the document undrawn while the canvas keeps its full height (№28; verified: `computeDrawWindow`/`applyDrawWindow` in `plan.ts`, pinned by `plan.test.ts`, [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md)).
 - The app always runs in both portrait and landscape; a rotation always triggers re-flow of system breaks at the new width (№23).
 - Every user-visible string always comes from the string dictionary, and components always receive their strings through the dictionary; Russian is the base language (№31).
 - MVP always ships exactly one built-in theme; fret digits always render in a monospace font (№32).
@@ -125,7 +125,7 @@ Toolbar action dispatch (every action follows the five-stage pipeline of [archit
 | UI language | Russian (base) | English as an addable option; all strings via dictionary | №31 |
 | Theme | Single hardcoded MVP theme | Font + color theme system arrives after MVP | №32 |
 | Undo/Redo depth | 3 steps | Applies to every model mutation | №25, №37 |
-| Virtualization window | Visible rows ± reserve margin | Exact margin size chosen at implementation <!-- TODO: verify --> | №28 |
+| Virtualization window | Visible rows + reserve margin, one viewport height per side | Margin size chosen at implementation (landed); tunable without touching the renderers — renderers always receive the window as an input | №28, [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md) |
 | Test device | Acer Iconia X12 tablet | Stage 0 checks Android ≥ 7.0; if lower, test on emulator and keep `minSdk` at 24 | №23 |
 
 ## Extension Points
@@ -134,7 +134,7 @@ Toolbar action dispatch (every action follows the five-stage pipeline of [archit
 - **Theme selection** — after MVP, replace the single hardcoded theme with selectable font/color themes; the monospace rule for fret digits carries over (№32).
 - **Raise `minSdk`** — bump via `expo-build-properties` when a dependency requires a newer API level; the rest of this spec is unaffected (№23).
 - **Extend the toolbar** — new commands plug into the same routing table in Flow step 2; the five MVP actions remain present (№37).
-- **Register new gestures** — declare them on the `react-native-gesture-handler` stack inside `NotebookCanvas` (pinch zoom is a candidate); tap-as-selection semantics stay reserved for the editing domain (№11; the tap/long-press → JS via `runOnJS` pattern is in place since stage 5). Drag-specific disambiguation lands with stage 6. <!-- TODO: verify when stage-6 gesture code lands -->
+- **Register new gestures** — declare them on the `react-native-gesture-handler` stack inside `NotebookCanvas` (pinch zoom is a candidate); tap-as-selection semantics stay reserved for the editing domain (№11; the tap/long-press → JS via `runOnJS` pattern is in place since stage 5). Drag disambiguation landed with stage 6: row-drag activation only from plan-owned `rowHandles`, the selection drag waits for the row drag to fail (`requireExternalGestureToFail`), all decisions pure in `ribbon-gestures.ts` (№36, [ADR-0007](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md)).
 - **Tune the virtualization window** — change the reserve margin without touching the renderers, because renderers always receive the window as an input (№28).
 
 ## Related Specs
@@ -143,5 +143,6 @@ Toolbar action dispatch (every action follows the five-stage pipeline of [archit
 - [architecture/data-flow.md](../architecture/data-flow.md) — the five-stage pipeline every shell-dispatched action follows.
 - [Rendering](rendering/README.md) — the screen pipeline `App.tsx` wires in ([ADR-0005](../decisions/0005-screen-renderer-draw-plan-and-skia-executor.md)).
 - [decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md](../decisions/0006-editing-application-controller-entry-glue-plan-hit-test.md) — where the editor screen glue lives and how the shell dispatches into the controller.
+- [decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md](../decisions/0007-ribbon-scroll-window-row-mutations-and-drag.md) — the full-canvas + sliced-window decision and the drag/range-selection mechanics behind the shell's rendering routing.
 - [decisions/0001-bootstrap-spec-system-before-code.md](../decisions/0001-bootstrap-spec-system-before-code.md) — the TODO-marker protocol used across this pre-code spec.
 - [КАРТА-ПРОЕКТА.md](../../КАРТА-ПРОЕКТА.md) — source of every `(№NN)` decision reference.

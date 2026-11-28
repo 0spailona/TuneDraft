@@ -35,10 +35,18 @@ export interface ColumnMenuProps {
    * правка недоступна, только добавление.
    */
   readonly texts: readonly ColumnTextItem[];
+  /**
+   * Выделен диапазон колонок (№36, путь 2): drag вдоль строки расширил
+   * выделение «как в тексте». true — в меню появляется «Удалить выбранное»;
+   * пустое/точечное выделение — кнопка скрыта (№36).
+   */
+  readonly hasRangeSelection: boolean;
   readonly onInsertLeft: () => void;
   readonly onInsertRight: () => void;
   readonly onClear: () => void;
   readonly onDelete: () => void;
+  /** Удалить выделенное (№36): диапазон — каскад колонок (№19), вся строка — строка. */
+  readonly onDeleteSelected: () => void;
   /** Добавить текст (максимум 3 — отказ даст предупреждение, №35). */
   readonly onAddText: () => void;
   /** Править текст по индексу (№27, №35): один текст — сразу модалка, 2–3 —
@@ -74,16 +82,20 @@ function MenuButton({
 /**
  * Меню колонки (№35): вставка слева/справа, очистка, удаление (каскад текстов,
  * №19); у обычной колонки — текстовые действия (№27, №35), у черты —
- * «Убрать черту» (№18, №35).
+ * «Убрать черту» (№18, №35). При выделенном диапазоне колонок (№36, путь 2)
+ * в меню появляется «Удалить выбранное»: диапазон — каскад колонок (№19),
+ * вся строка — строка целиком.
  */
 export function ColumnMenu({
   isBarline,
   hasTexts,
   texts,
+  hasRangeSelection,
   onInsertLeft,
   onInsertRight,
   onClear,
   onDelete,
+  onDeleteSelected,
   onAddText,
   onEditText,
   onRemoveBarline,
@@ -134,6 +146,19 @@ export function ColumnMenu({
           destructive
         />
       </View>
+      {/* «Удалить выбранное» (№36, путь 2): только при выделенном диапазоне —
+          пустое/точечное выделение кнопки не даёт. Удаляющая — синий акцент
+          (9 ревью ST-5). */}
+      {hasRangeSelection && (
+        <View style={styles.row}>
+          <MenuButton
+            label={t('menu.column.deleteSelected')}
+            testID="column-delete-selected"
+            onPress={onDeleteSelected}
+            destructive
+          />
+        </View>
+      )}
       <View style={styles.row}>
         {isBarline ? (
           <MenuButton

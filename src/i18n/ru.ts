@@ -13,11 +13,14 @@ export const ru = {
   'toolbar.redo': 'Вернуть',
   'toolbar.exportPdf': 'Экспорт PDF',
   // №21/№35/№36: нижние панели — меню колонки и панель ладов (этап 5, экран редактора).
+  // deleteSelected — этап 6 (№36): «Удалить выбранное» удаляет выделение
+  // вдоль строки (такт — каскадом №19, вся строка — deleteLine).
   'menu.column.title': 'Колонка',
   'menu.column.insertLeft': 'Вставить слева',
   'menu.column.insertRight': 'Вставить справа',
   'menu.column.clear': 'Очистить',
   'menu.column.delete': 'Удалить',
+  'menu.column.deleteSelected': 'Удалить выбранное',
   'menu.column.addText': 'Добавить текст',
   'menu.column.editText': 'Править текст',
   'menu.column.removeBarline': 'Убрать черту',

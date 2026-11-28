@@ -1,4 +1,4 @@
-// Типы контроллера редактора (этап 5) — первый код слоя Application.
+// Типы контроллера редактора (этапы 5–6) — первый код слоя Application.
 // Спеки: docs/specs/domains/editing/README.md (конвейер мутаций, №26),
 // cell-and-column-menus.md (№21, №35), lines-and-gestures.md (№36, №25,
 // №37, №40), docs/specs/architecture/data-flow.md (пятистадийный конвейер).
@@ -29,10 +29,24 @@ export interface ColumnSelection {
   readonly columnId: EntityId;
 }
 
-/** Выделение — ровно одна цель: ячейка или колонка (№5, №35). */
-export type Selection = CellSelection | ColumnSelection;
+/**
+ * Выделенный диапазон колонок таб-строки (№36, путь 2): тап по колонке —
+ * якорь, drag вдоль строки расширяет выделение «как в тексте». columnIds —
+ * колонки диапазона в порядке модели (от левой границы к правой), собирает
+ * их экран по hit-тесту; для текст-строк выделение не применяется (№36).
+ * Диапазон на конвейере не живёт сам по себе: undo/redo и чужие мутации
+ * санитизируют его поточечно (все колонки обязаны резолвиться).
+ */
+export interface ColumnRangeSelection {
+  readonly kind: 'column-range';
+  readonly lineId: EntityId;
+  readonly columnIds: readonly EntityId[];
+}
 
-// ─── Интенты: все операции этапа 5 + undo/redo тулбара (№37) ────────────────
+/** Выделение — ячейка, колонка или диапазон колонок (№5, №35, №36). */
+export type Selection = CellSelection | ColumnSelection | ColumnRangeSelection;
+
+// ─── Интенты: операции этапов 5–6 + undo/redo тулбара (№37) ─────────────────
 
 /**
  * Намерение пользователя — транспортно-нейтральный вход конвейера
@@ -121,6 +135,39 @@ export type EditorIntent =
       readonly type: 'insert-text-line';
       readonly position: number;
       readonly text: string;
+    }
+  | {
+      /**
+       * Переместить строку ленты (№36: drop drag'а): один жест = ровно один
+       * moveLine. toPosition — целевой индекс по ленте после удаления строки
+       * (0 — самый верх, lines.length - 1 — низ); контракты позиции и id
+       * валидирует модель (position-out-of-range / line-not-found).
+       */
+      readonly type: 'move-line';
+      readonly lineId: EntityId;
+      readonly toPosition: number;
+    }
+  | {
+      /**
+       * Удалить строку ленты целиком (№36: drop в корзину и «вся строка»
+       * в «Удалить выбранное»): deleteLine уносит таб-строку вместе с
+       * колонками, каскад колонок (№19) — их ноты и тексты.
+       */
+      readonly type: 'delete-line';
+      readonly lineId: EntityId;
+    }
+  | {
+      /**
+       * «Удалить выбранное» — выделенные колонки таб-строки (такт, №36):
+       * последовательность каскадных удалений колонок (№19), атомарная —
+       * первый отказ останавливает всё, частичное удаление не возвращается;
+       * на конвейере это одна мутация: ровно один undo-шаг (№25) и один
+       * эффект кармана (№26). Цели заданы явными id (R6) — вызывающая
+       * сторона резолвит такт по барьерам-чертам.
+       */
+      readonly type: 'delete-selected-columns';
+      readonly lineId: EntityId;
+      readonly columnIds: readonly EntityId[];
     }
   | {
       /** Отменить последнее действие: снимок тетради до мутации (№25, №37). */
