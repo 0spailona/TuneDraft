@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 573" width="1120" height="573">
+<rect width="100%" height="100%" fill="#faf8f3"/>
+<g transform="scale(1.4)">
+<text x="16" y="20.0" font-family="Roboto, sans-serif" font-size="15" fill="#333">ДО — две текст-строки, каждая в полную длину (высота документа 167px)</text>
+<g transform="translate(0,28.0)"><rect x="0" y="0" width="800" height="167.0" fill="#f6f2e8"/><rect x="28.0" y="32.0" width="744.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/><text x="165.0" y="58.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Разминка: играем медленно, следи за ровностью тона</text><rect x="28.0" y="95.0" width="744.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/><text x="155.6" y="121.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Переход на A: повтори двумя пальцами, потом ускорись</text></g>
+<text x="16" y="231.0" font-family="Roboto, sans-serif" font-size="15" fill="#333">ПОСЛЕ — «Объединить строки»: одна полоса (высота 140px, было 2 полосы, стала 1)</text>
+<g transform="translate(0,239.0)"><rect x="0" y="0" width="800" height="140.0" fill="#f6f2e8"/><rect x="28.0" y="32.0" width="744.0" height="96.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/><text x="33.4" y="58.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Разминка: играем медленно, следи за ровностью тона Переход на A: повтори двумя</text><text x="287.2" y="94.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">пальцами, потом ускорись</text></g>
+<text x="16" y="399.0" font-size="12" fill="#2b6cb0">одна полоса на всю ширину: тексты склеены через '\n', рендер несёт их как один абзац (перенос по ширине, ADR-0005 п.5)</text>
+</g></svg>

@@ -6,7 +6,7 @@
 // (№28), повторный прогон на тех же входах даёт идентичную геометрию (№14).
 // Данные синтетические: таб-строки и текст-строки модели.
 
-import type { Column, ColumnText, Notebook, Note, TabLine, TextLine } from '../../tabulature/types';
+import type { Column, ColumnText, Notebook, Note, TabLine, TextBand } from '../../tabulature/types';
 import { DEFAULT_DURATION, DEFAULT_TUNING } from '../../tabulature/types';
 import { MIN_COLUMN_WIDTH_CHARS, ROW_SPACING_CHARS, TEXT_ROW_SPACING_CHARS } from '../config';
 import { emitStringYChars, emitSystem, layoutNotebook, layoutTabLine } from '../emit';
@@ -48,9 +48,11 @@ function tabLine(
   return { kind: 'tab', id, columns: [...columns], tuning: [...DEFAULT_TUNING], texts: [...texts] };
 }
 
-/** Текст-строка модели (№6): pass-through для движка. */
-function textLine(id: string, text: string): TextLine {
-  return { kind: 'text', id, text };
+/** Полоса из одной текст-строки (Т2а A1): в ленте хранятся полосы, не голые
+ *  TextLine. Layout разворачивает полосу в запись её строки — assert'ы
+ *  pass-through (kind/lineId/text) остаются про саму текст-строку. */
+function textLine(id: string, text: string): TextBand {
+  return { kind: 'text-band', id: `band-${id}`, lines: [{ kind: 'text', id, text }] };
 }
 
 /**
@@ -307,10 +309,51 @@ describe('(e) проход по тетради: пустая строка, pass-
       ],
     };
     const layout = layoutNotebook(notebook, 100);
-    expect(layout.ribbon.map((entry) => entry.kind)).toEqual(['tab', 'text', 'tab']);
-    expect(layout.ribbon[0].lineId).toBe('line-1');
-    expect(layout.ribbon[1]).toEqual({ kind: 'text', lineId: 'tx-1', text: 'Интро' });
-    expect(layout.ribbon[2].lineId).toBe('line-2');
+    expect(layout.ribbon.map((entry) => entry.kind)).toEqual(['tab', 'text-band', 'tab']);
+    const [first, second, third] = layout.ribbon;
+    if (first?.kind !== 'tab' || second?.kind !== 'text-band' || third?.kind !== 'tab') {
+      throw new Error('тест сломан: нарушен порядок видов ленты');
+    }
+    expect(first.lineId).toBe('line-1');
+    expect(second).toEqual({
+      kind: 'text-band',
+      bandId: 'band-tx-1',
+      members: [{ lineId: 'tx-1', text: 'Интро' }],
+    });
+    expect(third.lineId).toBe('line-2');
+  });
+
+  it('полоса текст-строк (Т2а): одна запись ленты — bandId и члены pass-through', () => {
+    // Полоса из двух строк — ОДНА запись layout (зеркало TextBand, №6):
+    // bandId полосы, члены в порядке полосы с текстом и долей длины
+    // (нет поля — вся ширина, каноническая форма). Расклад бок-о-бок
+    // в одной ячейке ряда строит рендерер по долям.
+    const band: TextBand = {
+      kind: 'text-band',
+      id: 'band-1',
+      lines: [
+        { kind: 'text', id: 'tx-1', text: 'Левая', length: 0.4 },
+        { kind: 'text', id: 'tx-2', text: 'Правая' },
+      ],
+    };
+    const notebook: Notebook = {
+      version: 1,
+      id: 'nb-1',
+      name: 'Тетрадь',
+      albumId: null,
+      lines: [band],
+    };
+    const layout = layoutNotebook(notebook, 100);
+    expect(layout.ribbon).toEqual([
+      {
+        kind: 'text-band',
+        bandId: 'band-1',
+        members: [
+          { lineId: 'tx-1', text: 'Левая', length: 0.4 },
+          { lineId: 'tx-2', text: 'Правая' },
+        ],
+      },
+    ]);
   });
 });
 

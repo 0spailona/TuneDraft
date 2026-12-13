@@ -22,15 +22,17 @@ From `src/domain/layout-engine/types.ts` (stage 3); all offsets, widths, and y-c
 ```ts
 NotebookLayout     { ribbon }                          // one full pass over the notebook (№14, №23)
 RibbonLayoutEntry = (TabLineLayout & { kind: 'tab' })
-                  | (TextLineLayout & { kind: 'text' }) // mirrors the model's RibbonLine kind (№6)
+                  | (TextBandLayout & { kind: 'text-band' }) // mirrors the model's RibbonLine kind (№6, Т2а)
 TabLineLayout     { lineId, stringCount, stringYChars, systems }
                   // stringYChars[i] = i * ROW_SPACING_CHARS (final, №2, №32)
 LaidOutSystem     { index, columns, texts, widthChars }  // one system of a tab line (№18);
                   // widthChars = floor(target · STRIP_WIDTH_FRACTION) (№20)
 LaidOutColumn     { columnId, xChars, widthChars }       // №20
 LaidOutColumnText { textId, columnId, xChars, yChars }   // rides under its column (№24)
-TextLineLayout    { lineId, text }                        // pass-through, no geometry (№6, №19);
-                  // the entry union above adds the kind: 'text' discriminant
+TextBandLayout    { bandId, members }                     // one entry per model band (Т2а)
+TextBandMemberLayout { lineId, text, length? }            // pass-through, no geometry (№6, №19, Т2а);
+                  // length — width share 0..1, absent = full width;
+                  // the entry union above adds the kind: 'text-band' discriminant
 ```
 
 From `src/domain/layout-engine/wrap.ts` (stage 3):

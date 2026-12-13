@@ -16,16 +16,16 @@ import type {
   SkCanvas,
   SkFont,
   SkPaint,
-  SkPath,
   SkPicture,
+  SkRRect,
   SkRect,
 } from '@shopify/react-native-skia';
 
 import type {
-  ClefPrimitive,
   NotebookDrawPlan,
   SelectionCellFramePrimitive,
   SelectionColumnBandPrimitive,
+  SelectionRowBandFramePrimitive,
   TextLineMeasurer,
 } from './plan';
 import { theme } from './theme';
@@ -36,6 +36,8 @@ export interface NotebookFonts {
   readonly fretDigits: SkFont;
   /** Тексты колонок: то же моно-семейство меньшим кеглем (№24, №32). */
   readonly columnText: SkFont;
+  /** Метки строя у струн: моно-семейство, кегль текстов колонок (№2). */
+  readonly tuningLabels: SkFont;
   /** Текст-строки: пропорциональное семейство (№6, №32). */
   readonly textLine: SkFont;
 }
@@ -54,6 +56,10 @@ export function createNotebookFonts(): NotebookFonts {
     columnText: matchFont({
       fontFamily: theme.fonts.columnText.fontFamily,
       fontSize: theme.fonts.columnText.fontSize,
+    }),
+    tuningLabels: matchFont({
+      fontFamily: theme.fonts.tuningLabels.fontFamily,
+      fontSize: theme.fonts.tuningLabels.fontSize,
     }),
     textLine: matchFont({
       fontFamily: theme.fonts.textLine.fontFamily,
@@ -139,14 +145,6 @@ function strokePaint(color: string, width: number): SkPaint {
 }
 
 /**
- * Толщина штриха ключа (№36): доля ширины отступа ключа из плана — px приходит
- * из плана (clef.widthPx), своей геометрии здесь нет (№14).
- */
-function clefStrokeWidthPx(clef: ClefPrimitive): number {
-  return 0.09 * clef.widthPx;
-}
-
-/**
  * Кисть подсветки выделения (№40): акцент темы, полупрозрачная заливка —
  * контент под выделением остаётся читаемым.
  */
@@ -161,9 +159,40 @@ function selectionStrokePaint(): SkPaint {
   return strokePaint(theme.colors.selection, theme.lineThickness.selection);
 }
 
+/**
+ * Заливка подсветки выделенной строки (Т2а S2): акцент темы, 8% —
+ * theme.lineSelectionFillAlpha (прозрачнее полос cell/column: строка велика).
+ */
+function lineSelectionFillPaint(): SkPaint {
+  const paint = fillPaint(theme.colors.selection);
+  paint.setAlphaf(theme.lineSelectionFillAlpha);
+  return paint;
+}
+
+/**
+ * Accent-пунктир подсветки выделенной строки (Т2а S2): цвет и толщина —
+ * выделение (№40), фактура штриха — пунктир рамки полосы (theme.rowFrame,
+ * ТЗ этапа 7 Т1): подсветка ложится на рамку-родитель «тем же почерком».
+ */
+function lineSelectionStrokePaint(): SkPaint {
+  const paint = strokePaint(theme.colors.selection, theme.lineThickness.selection);
+  paint.setPathEffect(Skia.PathEffect.MakeDash([theme.rowFrame.dashPx, theme.rowFrame.gapPx], 0));
+  return paint;
+}
+
 /** Прямоугольник px-полосы из плана (Skia-перевод, без своей геометрии, №14). */
 function selectionRect(xPx: number, yPx: number, widthPx: number, heightPx: number): SkRect {
   return Skia.XYWHRect(xPx, yPx, widthPx, heightPx);
+}
+
+/**
+ * Скруглённый прямоугольник рамки строки (правка Т2а): тот же прямоугольник
+ * из плана (№14), углы — радиусом theme.rowFrame.radiusPx, единым со
+ * скруглениями UI (8 px). Рамка полосы и подсветка выделенной строки
+ * рисуются «тем же почерком» — у обеих скруглены углы.
+ */
+function rowFrameRRect(rect: SkRect): SkRRect {
+  return Skia.RRectXY(rect, theme.rowFrame.radiusPx, theme.rowFrame.radiusPx);
 }
 
 /** Полоса выделенной колонки (№40, №35): полупрозрачная заливка по границам колонки. */
@@ -189,32 +218,18 @@ function drawSelectionCellFrame(
 }
 
 /**
- * Основной штрих ключа 𝄢 (№36): «запятая» от головки у верхней струны,
- * через правый край отступа вниз к хвосту у нижней струны. Координаты —
- * нормированные доли прямоугольника отступа из плана, без своей геометрии.
+ * Подсветка выделенной строки (Т2а S2): заливка 8% плюс accent-пунктир по
+ * рамке-родителю (rowBandFrame) — та же геометрия, другой вид.
  */
-function bassClefStrokePath(clef: ClefPrimitive): SkPath {
-  const x = (nx: number) => clef.xPx + nx * clef.widthPx;
-  const y = (ny: number) => clef.yPx + ny * clef.heightPx;
-  const path = Skia.Path.Make();
-  path.moveTo(x(0.16), y(0.16));
-  path.cubicTo(x(0.55), y(0.0), x(0.95), y(0.24), x(0.72), y(0.5));
-  path.cubicTo(x(0.55), y(0.7), x(0.36), y(0.78), x(0.12), y(0.92));
-  return path;
-}
-
-/**
- * Точки ключа 𝄢: головка вверху слева и две точки F справа от хвоста
- * (между соседними линиями струн, как у F-ключа).
- */
-function bassClefDotsPath(clef: ClefPrimitive): SkPath {
-  const x = (nx: number) => clef.xPx + nx * clef.widthPx;
-  const y = (ny: number) => clef.yPx + ny * clef.heightPx;
-  const path = Skia.Path.Make();
-  path.addCircle(x(0.22), y(0.16), clef.widthPx * 0.12);
-  path.addCircle(x(0.82), y(0.68), clef.widthPx * 0.07);
-  path.addCircle(x(0.82), y(0.86), clef.widthPx * 0.07);
-  return path;
+function drawSelectionRowBandFrame(
+  canvas: SkCanvas,
+  frame: SelectionRowBandFramePrimitive,
+  fill: SkPaint,
+  stroke: SkPaint,
+): void {
+  const rect = rowFrameRRect(selectionRect(frame.xPx, frame.yPx, frame.widthPx, frame.heightPx));
+  canvas.drawRRect(rect, fill);
+  canvas.drawRRect(rect, stroke);
 }
 
 /**
@@ -234,20 +249,20 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
   // строка цифры повторяется на каждой ноте — measureText зовётся не на примитив.
   const digitMetrics = fonts.fretDigits.getMetrics();
   const digitBaselinePx = -(digitMetrics.ascent + digitMetrics.descent) / 2;
+  const tuningLabelMetrics = fonts.tuningLabels.getMetrics();
+  const tuningLabelBaselinePx = -(tuningLabelMetrics.ascent + tuningLabelMetrics.descent) / 2;
   const columnTextAscentPx = fonts.columnText.getMetrics().ascent;
   const textLineAscentPx = fonts.textLine.getMetrics().ascent;
   const digitWidthCache = new Map<string, number>();
+  const tuningLabelWidthCache = new Map<string, number>();
 
   const stringPaint = strokePaint(theme.colors.ink, theme.lineThickness.string);
   const barlinePaint = strokePaint(theme.colors.barline, theme.lineThickness.barline);
   const digitPaint = fillPaint(theme.colors.ink);
+  // Метки строя (№2): приглушённый цвет темы — решение дизайнера (theme.ts).
+  const tuningLabelPaint = fillPaint(theme.colors.muted);
   const columnTextPaint = fillPaint(theme.colors.ink);
   const textRowPaint = fillPaint(theme.colors.ink);
-  const clefFillPaint = fillPaint(theme.colors.ink);
-  const clefStrokePaint = strokePaint(theme.colors.ink, 0);
-  // Метка ручки текст-строки (№36): «серые ручки» — приглушённый цвет темы
-  // (синий занят семантикой выделения №40, красный — чертами/корзиной №18).
-  const handleLabelPaint = fillPaint(theme.colors.muted);
   const selectionFillPaintShared = selectionFillPaint();
   const selectionStrokePaintShared = selectionStrokePaint();
   // Пунктирная рамка полосы строки (ТЗ этапа 7 Т1): приглушённый цвет темы и
@@ -256,6 +271,10 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
   rowFramePaint.setPathEffect(
     Skia.PathEffect.MakeDash([theme.rowFrame.dashPx, theme.rowFrame.gapPx], 0),
   );
+  // Подсветка выделенной строки (Т2а S2): кисти общие на картину — как у
+  // рамки полосы и полос выделения.
+  const lineSelectionFillPaintShared = lineSelectionFillPaint();
+  const lineSelectionStrokePaintShared = lineSelectionStrokePaint();
 
   for (const primitive of plan.primitives) {
     switch (primitive.kind) {
@@ -268,6 +287,23 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
           stringPaint,
         );
         break;
+      case 'tuningLabel': {
+        // Текст прижат правым краем к якорю плана (xPx — правый край метки,
+        // план ширину текста не измеряет): левый край = якорь − ширина.
+        let labelWidthPx = tuningLabelWidthCache.get(primitive.text);
+        if (labelWidthPx === undefined) {
+          labelWidthPx = fonts.tuningLabels.measureText(primitive.text).width;
+          tuningLabelWidthCache.set(primitive.text, labelWidthPx);
+        }
+        canvas.drawText(
+          primitive.text,
+          primitive.xPx - labelWidthPx,
+          primitive.yPx + tuningLabelBaselinePx,
+          tuningLabelPaint,
+          fonts.tuningLabels,
+        );
+        break;
+      }
       case 'fretDigit': {
         const text = String(primitive.fret);
         let digitWidthPx = digitWidthCache.get(text);
@@ -302,15 +338,6 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
           fonts.columnText,
         );
         break;
-      case 'clef': {
-        // Толщина штриха ключа — доля его отступа из плана (px от плана,
-        // без своей геометрии); кисти общие, ширина выставляется на примитив;
-        // точки F — заливкой.
-        clefStrokePaint.setStrokeWidth(clefStrokeWidthPx(primitive));
-        canvas.drawPath(bassClefStrokePath(primitive), clefStrokePaint);
-        canvas.drawPath(bassClefDotsPath(primitive), clefFillPaint);
-        break;
-      }
       case 'textRow':
         canvas.drawText(
           primitive.text,
@@ -320,21 +347,15 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
           fonts.textLine,
         );
         break;
-      case 'textRowHandleLabel':
-        // Метка ручки текст-строки (№36): тонкая вертикаль muted в жёлобе,
-        // вся геометрия — px из плана (№14); прямоугольник как у полос
-        // выделения.
-        canvas.drawRect(
-          selectionRect(primitive.xPx, primitive.yPx, primitive.widthPx, primitive.heightPx),
-          handleLabelPaint,
-        );
-        break;
       case 'rowBandFrame':
         // Пунктирная рамка полосы строки (ТЗ этапа 7 Т1): вся геометрия — px
         // из плана (№14), порядок отрисовки тоже — план кладёт рамку ПОД
-        // контентом своей строки.
-        canvas.drawRect(
-          selectionRect(primitive.xPx, primitive.yPx, primitive.widthPx, primitive.heightPx),
+        // контентом своей строки; углы скруглены радиусом темы
+        // (theme.rowFrame.radiusPx, правка Т2а — единый радиус 8 px с UI).
+        canvas.drawRRect(
+          rowFrameRRect(
+            selectionRect(primitive.xPx, primitive.yPx, primitive.widthPx, primitive.heightPx),
+          ),
           rowFramePaint,
         );
         break;
@@ -349,6 +370,16 @@ export function buildNotebookPicture(plan: NotebookDrawPlan, fonts: NotebookFont
           primitive,
           selectionFillPaintShared,
           selectionStrokePaintShared,
+        );
+        break;
+      case 'selectionRowBandFrame':
+        // Подсветка выделенной строки (Т2а S2): заливка 8% + accent-пунктир
+        // поверх контента своей строки (№40 — примитивы выделения последними).
+        drawSelectionRowBandFrame(
+          canvas,
+          primitive,
+          lineSelectionFillPaintShared,
+          lineSelectionStrokePaintShared,
         );
         break;
       default: {

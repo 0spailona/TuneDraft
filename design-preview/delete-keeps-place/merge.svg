@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 742" width="1120" height="742">
+<rect width="100%" height="100%" fill="#faf8f3"/>
+<g transform="scale(1.4)">
+<text x="16" y="44.0" font-family="Roboto, sans-serif" font-size="15" fill="#333">ДО — полоса из пары ½+½: «Проверь звучание» слева, «Tg» справа</text>
+<g transform="translate(0,52.0)"><rect x="0" y="0" width="800" height="104.0" fill="#f6f2e8"/><rect x="28.0" y="32.0" width="372.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/>
+<rect x="400.0" y="32.0" width="372.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="138.8" y="58.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Проверь звучание</text>
+<text x="576.6" y="58.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Tg</text></g>
+<text x="16" y="206.0" font-family="Roboto, sans-serif" font-size="15" fill="#b04a2b">СЕГОДНЯ (без правки №3) — удалили левую: «Tg» съезжает влево, становится левой</text>
+<g transform="translate(0,214.0)"><rect x="0" y="0" width="800" height="104.0" fill="#f6f2e8"/><rect x="28.0" y="32.0" width="372.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="204.6" y="58.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Tg</text></g>
+<text x="16" y="368.0" font-family="Roboto, sans-serif" font-size="15" fill="#2b6cb0">ЦЕЛЬ (правка №3) — «Tg» остаётся на правой половине, слева зазор, «таблица сохранена»</text>
+<g transform="translate(0,376.0)"><rect x="0" y="0" width="800" height="60.0" fill="#f6f2e8"/><rect x="400.0" y="12.0" width="372.0" height="60.0" fill="none" rx="8" stroke="#8a8577" stroke-width="1" stroke-dasharray="4 4"/><text x="576.6" y="38.0" font-family="Roboto, sans-serif" font-size="18" fill="#2b2620">Tg</text></g>
+<text x="16" y="472.0" font-size="12" fill="#2b6cb0">правка №3: у выжившего хранится офсет (доля от левого края полосы); нет поля — прежняя упаковка, старые JSON читаются</text>
+<text x="16" y="492.0" font-size="12" fill="#2b6cb0">undo возвращает пару целиком; удаление правого члена поведение не меняет (он и так у левого края)</text>
+</g></svg>

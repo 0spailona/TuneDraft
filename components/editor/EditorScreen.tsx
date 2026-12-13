@@ -21,6 +21,12 @@ import type { LayoutChangeEvent } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
 
 import { applyIntent, initialEditorState } from '../../src/application/editing/controller';
+import {
+  addLineToSelection,
+  resolveLineMenuDeletion,
+  ribbonLineKind,
+  textLineTextById,
+} from '../../src/application/editing/line-selection';
 import type {
   EditorIntent,
   EditorState,
@@ -42,6 +48,11 @@ import type {
 } from '../../src/application/editing/ribbon-gestures';
 import { canRedo, canUndo } from '../../src/application/editing/history';
 import { systemCapacity } from '../../src/domain/layout-engine';
+import {
+  resolveTextLineResizeShare,
+  resizeTextLine,
+  textLineNeighborLength,
+} from '../../src/domain/tabulature/model';
 import type { IdGenerator } from '../../src/domain/tabulature/ids';
 import type {
   EntityId,
@@ -50,18 +61,27 @@ import type {
   TabLine,
 } from '../../src/domain/tabulature/types';
 import { NotebookCanvas } from '../../src/infrastructure/rendering/NotebookCanvas';
+import { hitTestRowBandFrame } from '../../src/infrastructure/rendering/hit-test';
 import type { HitTestPoint, HitTestResult } from '../../src/infrastructure/rendering/hit-test';
 import type {
   LongPressEvent,
+  ResizeEdgeDragHandlers,
   RibbonDragHandlers,
   RibbonDragMode,
   RibbonScrollApi,
 } from '../../src/infrastructure/rendering/NotebookCanvas';
-import type { NotebookDrawPlan, SelectionTarget } from '../../src/infrastructure/rendering/plan';
+import type {
+  NotebookDrawPlan,
+  RowBandFramePrimitive,
+  RowResizeEdgeZone,
+  SelectionTarget,
+} from '../../src/infrastructure/rendering/plan';
 import {
   buildFullDrawPlan,
   dragPreviewSliceOfPlan,
   layoutTargetWidthChars,
+  MIN_ROW_HANDLE_WIDTH_PX,
+  tuningLabelMarginPx,
 } from '../../src/infrastructure/rendering/plan';
 import {
   buildNotebookPicture,
@@ -74,6 +94,8 @@ import { t } from '../../src/i18n';
 import type { TranslationKey } from '../../src/i18n';
 import { ColumnMenu } from './ColumnMenu';
 import { FretPanel } from './FretPanel';
+import { LineMenu } from './LineMenu';
+import type { LineMenuItem } from './LineMenu';
 import { rowGrabbed, trashArmed, trashEntered } from './haptics';
 import { RibbonDragOverlay } from './RibbonDragOverlay';
 import { RibbonTrashOverlay } from './RibbonTrashOverlay';
@@ -107,9 +129,18 @@ const WARNING_KEYS: Readonly<Record<ModelErrorCode, TranslationKey>> = {
   'barline-column-not-empty': 'warning.barline-column-not-empty',
   'column-text-limit': 'warning.column-text-limit',
   'column-text-too-long': 'warning.column-text-too-long',
+  'empty-text': 'warning.empty-text',
   'position-out-of-range': 'warning.position-out-of-range',
   'line-id-duplicate': 'warning.line-id-duplicate',
   'invalid-notebook': 'warning.invalid-notebook',
+  'line-not-text': 'warning.line-not-text',
+  'band-full': 'warning.band-full',
+  'too-short-to-split': 'warning.too-short-to-split',
+  'lines-not-mergeable': 'warning.lines-not-mergeable',
+  'merge-not-adjacent': 'warning.merge-not-adjacent',
+  'merge-not-aligned': 'warning.merge-not-aligned',
+  'merge-length-mismatch': 'warning.merge-length-mismatch',
+  'invalid-length': 'warning.invalid-length',
 };
 
 /** Действие UI-слоя: посчитанный контроллером стейт или локальное изменение экрана. */
@@ -255,16 +286,27 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   const [pickerVisible, setPickerVisible] = useState(false);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
   /**
-   * Правка существующего текста колонки (№27, №35; 6а и 2b ревью ST-5):
-   * цель — id текста (edit-column-text сохраняет id текста), начальное
-   * значение — выбранный в меню текст колонки (один текст — он и выбран,
-   * 2–3 — выбор в списке меню колонки).
+   * Правка существующего текста (№27; 6а и 2b ревью ST-5; Т2а S8): цель и
+   * начальное значение — то, что выбрано в меню. Два вида цели: колонка —
+   * id текста (edit-column-text сохраняет id текста; один текст — он и
+   * выбран, 2–3 — выбор в списке меню колонки), текст-строка — id члена
+   * полосы (edit-text-line сохраняет id строки, «Редактировать текст»
+   * меню строки).
    */
-  const [textEdit, setTextEdit] = useState<{
-    readonly lineId: string;
-    readonly textId: string;
-    readonly initialValue: string;
-  } | null>(null);
+  const [textEdit, setTextEdit] = useState<
+    | {
+        readonly kind: 'column';
+        readonly lineId: string;
+        readonly textId: string;
+        readonly initialValue: string;
+      }
+    | {
+        readonly kind: 'line';
+        readonly lineId: string;
+        readonly initialValue: string;
+      }
+    | null
+  >(null);
   // Ref-зеркала модалки текста (2-й тур ревью этапа 6, находка 3а) — приём
   // stateRef выше: обработчики жестов читают актуальный факт «модалка
   // открыта» вне коммита React, deps колбэков не разъезжаются.
@@ -274,6 +316,13 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     textDraftRef.current = textDraft;
     textEditRef.current = textEdit;
   }, [textDraft, textEdit]);
+  /**
+   * Открытое меню строки-контейнера (Т2а, этап 7, шаг S1): снимок рамки
+   * (rowBandFrame) на момент лонг-тапа — якорь карточки. Пункты — no-op
+   * (S1), модель во время показа меню не меняется; закрытие — тап вне
+   * карточки, нажатие пункта, смена режима.
+   */
+  const [lineMenuFrame, setLineMenuFrame] = useState<RowBandFramePrimitive | null>(null);
   /**
    * Якорь drag-выделения (№36, путь 2): колонка точки КАСАНИЯ жеста — от неё
    * диапазон расширяется «как в тексте» в обе стороны. Это жестовое состояние
@@ -288,6 +337,9 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   // один замер advance на оба потребителя, расхождение исключено.
   const fonts = getNotebookFonts();
   const advancePx = measureMonoAdvancePx(fonts.fretDigits);
+  // Advance шрифта меток строя (№2): тот же вход, что у канвы, — левый
+  // резерв полосы (tuningLabelMarginPx) в планах совпадает by construction.
+  const tuningLabelAdvancePx = measureMonoAdvancePx(fonts.tuningLabels);
   const measurer = useMemo(() => createSkiaTextLineMeasurer(fonts.textLine), [fonts]);
 
   // План жестов ленты (№36): детерминированный двойник плана канвы (№14 —
@@ -303,10 +355,11 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       buildFullDrawPlan(state.notebook, {
         theme: canvasTheme,
         advancePx,
+        tuningLabelAdvancePx,
         widthPx,
         measurer,
       }),
-    [state.notebook, widthPx, advancePx, measurer],
+    [state.notebook, widthPx, advancePx, tuningLabelAdvancePx, measurer],
   );
   // Зеркало плана (приём stateRef выше): обработчики drag'а читают его из
   // ref, поэтому мутация вторым пальцем посреди жеста (undo, меню колонки)
@@ -490,7 +543,7 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
         rowTopPx,
         rowHeightPx: plan.rowOffsetsPx[rowIndex + 1] - rowTopPx,
         grabOffsetPx: start.yPx - rowTopPx,
-        isTextRow: modelLine.kind === 'text',
+        isTextRow: modelLine.kind === 'text-band',
       };
       dragRef.current = next;
       setDrag(next);
@@ -649,6 +702,167 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     ],
   );
 
+  // ─── Драг размера текст-строки за ребро рамки (Т2а, этап 7, S7) ────────
+
+  /** Состояние драга размера: зона ребра плана + доля строки на захвате. */
+  interface ResizeDragState {
+    readonly zone: RowResizeEdgeZone;
+    readonly startPoint: HitTestPoint;
+    /** Доля длины строки на захвате — из модели; no-op сравнивается с ней. */
+    readonly startLength: number;
+  }
+  const [resizeDrag, setResizeDrag] = useState<ResizeDragState | null>(null);
+  // Зеркало драга (приём stateRef): обработчики движения/отпускания читают
+  // его из ref — identity колбэков не зависит от коммитов React, канва не
+  // пересобирает активный жест посреди драга.
+  const resizeDragRef = useRef<ResizeDragState | null>(null);
+  // Превью длины (A6): длина живёт в UI-состоянии — модель на конвейере не
+  // меняется до отпускания. renderNotebook ниже пере-собирает план по ней,
+  // история пишется один раз на отпускании.
+  const [resizePreview, setResizePreview] = useState<{ lineId: EntityId; length: number } | null>(
+    null,
+  );
+  const resizePreviewRef = useRef<{ lineId: EntityId; length: number } | null>(null);
+  useLayoutEffect(() => {
+    resizeDragRef.current = resizeDrag;
+    resizePreviewRef.current = resizePreview;
+  }, [resizeDrag, resizePreview]);
+
+  /**
+   * Доля длины по точке пальца (Т2а S7): драг ОТНОСИТЕЛЬНЫЙ — кромка
+   * следует за смещением пальца от точки захвата (палец внутри полосы
+   * захвата ±12px не «телепортирует» ребро), дальше — чистый резолвер
+   * домена с клампами A8 (минимум, сосед, край документа). neighborLength —
+   * из модели через доменный запрос: правило «что считать соседом» —
+   * забота домена.
+   */
+  const resolveResizeShare = useCallback(
+    (current: ResizeDragState, point: HitTestPoint): number => {
+      const neighbor = textLineNeighborLength(stateRef.current.notebook, current.zone.lineId);
+      return resolveTextLineResizeShare({
+        edgeXPx: current.zone.xPx + (point.xPx - current.startPoint.xPx),
+        lineStartPx: current.zone.startPx,
+        bandWidthPx: current.zone.bandWidthPx,
+        axisXPx: current.zone.axisPx,
+        neighborLength: neighbor === null ? undefined : neighbor,
+      });
+    },
+    [],
+  );
+
+  const handleResizeEdgeStart = useCallback((zone: RowResizeEdgeZone, start: HitTestPoint) => {
+    if (textDraftRef.current !== null || textEditRef.current !== null) {
+      return;
+    }
+    if (dragRef.current !== null) {
+      // Активный drag строки (№36): размер вторым пальцем не начинается.
+      return;
+    }
+    // Доля строки на захвате — из модели (зеркало стейта, 2б): резолвер
+    // клампит от неё, no-op на отпускании сравнивается с ней.
+    let startLength = 1;
+    for (const entry of stateRef.current.notebook.lines) {
+      if (entry.kind !== 'text-band') {
+        continue;
+      }
+      const member = entry.lines.find((candidate) => candidate.id === zone.lineId);
+      if (member !== undefined) {
+        startLength = member.length ?? 1;
+        break;
+      }
+    }
+    const next: ResizeDragState = { zone, startPoint: start, startLength };
+    // TEMP-DIAG: удалить после диагностики зеркального драга.
+    console.log(
+      `[resize-diag] START zone=${JSON.stringify({ xPx: zone.xPx, startPx: zone.startPx, bandWidthPx: zone.bandWidthPx, lineId: zone.lineId })} startPoint=${JSON.stringify(start)} startLength=${startLength}`,
+    );
+    resizeDragRef.current = next;
+    setResizeDrag(next);
+  }, []);
+
+  const handleResizeEdgeMove = useCallback(
+    (point: HitTestPoint) => {
+      const current = resizeDragRef.current;
+      if (current === null) {
+        return;
+      }
+      const share = resolveResizeShare(current, point);
+      const preview = resizePreviewRef.current;
+      if (preview !== null && preview.lineId === current.zone.lineId && preview.length === share) {
+        return;
+      }
+      setResizePreview({ lineId: current.zone.lineId, length: share });
+    },
+    [resolveResizeShare],
+  );
+
+  const handleResizeEdgeEnd = useCallback(
+    (point: HitTestPoint) => {
+      const current = resizeDragRef.current;
+      resizeDragRef.current = null;
+      setResizeDrag(null);
+      setResizePreview(null);
+      if (current === null) {
+        return;
+      }
+      const share = resolveResizeShare(current, point);
+      // No-op (A6, ADR-0007 решение 3): доля не изменилась — интент не
+      // отправляется вовсе, история и карман не пишутся.
+      // TEMP-DIAG: удалить после диагностики зеркального драга.
+      console.log(
+        `[resize-diag] END point=${JSON.stringify(point)} share=${share} startLength=${current.startLength} zoneX=${current.zone.xPx}`,
+      );
+      if (share === current.startLength) {
+        return;
+      }
+      dispatchIntent({ type: 'resize-text-line', lineId: current.zone.lineId, length: share });
+    },
+    [dispatchIntent, resolveResizeShare],
+  );
+
+  const handleResizeEdgeCancel = useCallback(() => {
+    resizeDragRef.current = null;
+    setResizeDrag(null);
+    setResizePreview(null);
+  }, []);
+
+  // Жест размера активен только в правке (№40): в чтении канва получает
+  // resizeEdgeDrag === undefined — пан не собирается, план без рёбер.
+  const resizeEdgeDrag: ResizeEdgeDragHandlers | undefined = useMemo(
+    () =>
+      isEdit
+        ? {
+            onStart: handleResizeEdgeStart,
+            onMove: handleResizeEdgeMove,
+            onEnd: handleResizeEdgeEnd,
+            onCancel: handleResizeEdgeCancel,
+          }
+        : undefined,
+    [
+      isEdit,
+      handleResizeEdgeStart,
+      handleResizeEdgeMove,
+      handleResizeEdgeEnd,
+      handleResizeEdgeCancel,
+    ],
+  );
+
+  /**
+   * Тетрадь для рендера (A6): с активным превью — модель с пере-собранной
+   * длиной строки, БЕЗ мутации на конвейере: resizeTextLine — чистая
+   * функция над моделью, история/карман не пишутся. No-op доля (длина не
+   * изменилась) возвращает ту же ссылку — план и картинка не перестраиваются.
+   * Отказ резолвера (клампы A8) в превью невозможен — доля от того же
+   * резолвера; страховка — официальная модель.
+   */
+  const renderNotebook = useMemo(() => {
+    if (resizePreview === null) {
+      return state.notebook;
+    }
+    const result = resizeTextLine(state.notebook, resizePreview.lineId, resizePreview.length);
+    return result.ok ? result.value : state.notebook;
+  }, [resizePreview, state.notebook]);
+
   // Превью захваченной строки (№36): срез плана по одной строке без меток
   // ручек текст-строк → картинка (dragPreviewSliceOfPlan: при захвате поверх
   // рисуется полноширинная полоска экрана — метка в превью была бы дублем);
@@ -661,8 +875,13 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     () => (dragPreviewPlan === null ? null : buildNotebookPicture(dragPreviewPlan, fonts)),
     [dragPreviewPlan, fonts],
   );
-  // Ширина ручки-полоски текст-строки (№36): тот же жёлоб, что у ключа.
-  const stripWidthPx = canvasTheme.clefMarginChars * advancePx;
+  // Ширина ручки-полоски текст-строки (№36): hit-зона ручки плана — левый
+  // резерв (метки строя, №2), но не уже MIN_ROW_HANDLE_WIDTH_PX; полоска
+  // рисуется ровно по зоне (формула — та же точка, что у плана).
+  const stripWidthPx = Math.max(
+    tuningLabelMarginPx(state.notebook, canvasTheme, advancePx, tuningLabelAdvancePx),
+    MIN_ROW_HANDLE_WIDTH_PX,
+  );
 
   // ─── Актуальные данные выделенной цели ────────────────────────────────
 
@@ -737,10 +956,10 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
         // Чтение (№40): редактирующие жесты ленты неактивны.
         return;
       }
-      if (dragRef.current !== null) {
-        // Активный drag строки (№36; 4-й тур ревью этапа 6, находка 1):
-        // лонг-тап вторым пальцем посреди переноса/удаления не открывает
-        // модалку текст-строки поверх живого жеста.
+      if (dragRef.current !== null || resizeDragRef.current !== null) {
+        // Активный drag строки (№36; 4-й тур ревью этапа 6, находка 1) или
+        // драг размера ребра (Т2а S7): лонг-тап вторым пальцем посреди
+        // живого жеста не открывает модалку/меню поверх него.
         return;
       }
       if (event.handleLineId !== null) {
@@ -752,6 +971,14 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
         // ручке; ранние возвраты выше (чтение №40, активный drag) — без
         // вибрации.
         trashArmed();
+        return;
+      }
+      if (hitTestRowBandFrame(gesturePlanRef.current, event.point) !== null) {
+        // Лонг-тап в рамке контейнера (Т2а, этап 7, шаг S1): действие — на
+        // ОТПУСКАНИИ без движения (onLongPressRelease), на активации ничего:
+        // судьба жеста — «меню или захват Т2» — решается наличием движения,
+        // известным только к отпусканию. Ручка обслужена выше: её лонг-тап
+        // армит корзину — приоритет drag-жеста строки (№36).
         return;
       }
       if (event.hit !== null) {
@@ -776,6 +1003,196 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     },
     [isEdit],
   );
+
+  // ─── Меню строки-контейнера (Т2а, этап 7, шаг S1) ──────────────────────
+
+  /**
+   * Отпускание лонг-тапа без движения (Т2а S1): точка в рамке контейнера —
+   * открыть меню строки; движение событие не доставляет вовсе (канва
+   * фильтрует — резерв захвата Т2). Гейты зеркалят handleLongPress:
+   * чтение (№40), активный drag (№36), открытая модалка текста (2-й тур
+   * ревью этапа 6, находка 3а — часть жестов доезжает до канвы до фокуса
+   * окна модалки на Android).
+   */
+  const handleLongPressRelease = useCallback(
+    (event: LongPressEvent) => {
+      if (!isEdit) {
+        return;
+      }
+      if (dragRef.current !== null || resizeDragRef.current !== null) {
+        return;
+      }
+      if (textDraftRef.current !== null || textEditRef.current !== null) {
+        return;
+      }
+      const frame = hitTestRowBandFrame(gesturePlanRef.current, event.point);
+      if (frame === null) {
+        // Отпускание мимо рамок — ввод текст-строки уже открыт на АКТИВАЦИИ
+        // (handleLongPress); здесь делать нечего.
+        return;
+      }
+      // Новый жест вытесняет открытый пикер типов строки (№36).
+      setPickerVisible(false);
+      // Лонг-тап по рамке — всегда меню (правка автора 2026-12-05: первый
+      // лонг-тап открывает меню сразу; прежняя развилка «невыделенная —
+      // выделить, выделенная — меню» снята). Накопление выделения — только
+      // пункт «Выделить» меню (Т2а S2); стейт и выделение жест не трогает.
+      setLineMenuFrame(frame);
+    },
+    [isEdit],
+  );
+
+  /**
+   * Нажатие пункта меню строки (Т2а): «Выделить» (S2) выделяет текущую строку
+   * рамки — единственный путь накопления выделения (лонг-тап всегда открывает
+   * меню, правка автора 2026-12-05), — и закрывает меню (решение §3). «Удалить строку»/«Удалить строки (N)» (S3) шлют интент
+   * delete-lines по целям чистого резолвера resolveLineMenuDeletion — у
+   * таб-систем поведение прежнего delete-line, член полосы уходит с выжившим
+   * соседом, набор удаляется одним шагом истории (№26). «Разделить строку»
+   * (S5) шлёт интент split-text-line с id строки рамки: отказ домена
+   * ('band-full' у строки пары, 'too-short-to-split' у короткой) кладёт
+   * предупреждение конвейером, тетрадь и история не тронуты. «Редактировать
+   * текст» (S8) открывает модалку с текущим текстом строки; сохранение —
+   * интент edit-text-line одним шагом истории. «Объединить строки» (S6)
+   * шлёт интент merge-text-lines с набором мульти-выделения (id в порядке
+   * модели): критерии слияния валидирует домен — отказ по конкретному
+   * признаку ('merge-not-adjacent' / 'merge-not-aligned' /
+   * 'merge-length-mismatch' / 'line-not-text', структурное —
+   * 'lines-not-mergeable') кладёт предупреждение конвейером. Прочие
+   * (неизвестные) пункты — no-op с закрытием.
+   */
+  const handleLineMenuItemPress = useCallback(
+    (itemId: string) => {
+      if (itemId === 'select' && lineMenuFrame !== null) {
+        dispatch({
+          type: 'select',
+          selection: addLineToSelection(
+            stateRef.current.notebook,
+            stateRef.current.selection,
+            lineMenuFrame.lineId,
+          ),
+        });
+      } else if (itemId === 'split' && lineMenuFrame !== null) {
+        dispatchIntent({ type: 'split-text-line', lineId: lineMenuFrame.lineId });
+      } else if (itemId === 'edit-text' && lineMenuFrame !== null) {
+        // «Редактировать текст» (Т2а S8): initialValue — текущий текст строки
+        // (чистое чтение по зеркалу стейта, 3а); целевой id — id строки-владельца
+        // рамки (член полосы). Модалка №27 отдаёт trimmed-текст — пустой после
+        // trim не дойдёт до интента (кнопка «Готово» неактивна).
+        const initial = textLineTextById(stateRef.current.notebook, lineMenuFrame.lineId);
+        if (initial !== null) {
+          setTextEdit({ kind: 'line', lineId: lineMenuFrame.lineId, initialValue: initial });
+        }
+      } else if (itemId === 'merge' && lineMenuFrame !== null) {
+        // «Объединить строки» (Т2а S6): цели — набор мульти-выделения в
+        // порядке модели (тот же список, что шлёт «Удалить строки (N)»,
+        // Т2а S3). Пункт виден только когда выделены все текстовые (состав
+        // меню выше); критерии слияния (соседство, одна колонка/длина)
+        // валидирует домен — отказ по конкретному признаку кладёт
+        // предупреждение конвейером, тетрадь, история и карман не тронуты.
+        // Один интент = один шаг истории (№26).
+        const selection = stateRef.current.selection;
+        if (selection !== null && selection.kind === 'lines') {
+          // memberRows (правка «высота = сумма», 2026-12-06): эффективные
+          // высоты членов из ЖЕСТОВОГО плана (та же сборка, что у картинки —
+          // расхождение исключено, №14): max(перенос контента, minRows).
+          // Домен пишет сумму в minRows результата (ревизия №23). Guard:
+          // план, построенный старым кодом без поля, не должен ронять меню.
+          const counts = gesturePlanRef.current.textRowCountByLine ?? {};
+          const memberRows: Record<string, number> = {};
+          for (const lineId of selection.lineIds) {
+            memberRows[lineId] = counts[lineId] ?? 1;
+          }
+          dispatchIntent({ type: 'merge-text-lines', lineIds: selection.lineIds, memberRows });
+        }
+      } else if (lineMenuFrame !== null) {
+        const targets = resolveLineMenuDeletion(
+          itemId,
+          lineMenuFrame.lineId,
+          stateRef.current.selection,
+        );
+        if (targets !== null) {
+          dispatchIntent({ type: 'delete-lines', lineIds: targets });
+        }
+      }
+      setLineMenuFrame(null);
+    },
+    [dispatchIntent, lineMenuFrame],
+  );
+
+  const closeLineMenu = useCallback(() => {
+    setLineMenuFrame(null);
+  }, []);
+
+  /**
+   * Состав меню строки по контексту (Т2а): мульти-выделение или вид
+   * строки-владельца. Рамка в плане носит lineId ВЛАДЕЛЬЦА: у таб-строки —
+   * id строки, у текст-строки — id строки полосы (временная адаптация S4:
+   * полоса разворачивается в записи своих строк, рамка — у каждой строки).
+   * Поэтому владелец ищется либо среди таб-строк, либо внутри полос.
+   *
+   * Мульти-выделение (S2, Т2а §2): меню открыто на выделенной строке набора
+   * из 2+ строк — «Объединить строки» (только когда выделены все текстовые,
+   * решение «все — текст») и «Удалить строки (N)» (синий, последним);
+   * заголовок — со счётчиком. Пункты — no-op до шагов S3/S6 (интенты).
+   *
+   * Одиночное: текст-строка — «Разделить строку»·«Редактировать текст»·
+   * «Выделить»·«Удалить строку» (у строки пары — тот же состав, превью Т2а
+   * сценарий 2); таб-система — «Выделить»·«Удалить строку». Деструктивный
+   * пункт — последним. Пункты — из словаря (№31).
+   */
+  const lineMenu = useMemo(() => {
+    if (lineMenuFrame === null) {
+      return null;
+    }
+    const owner = state.notebook.lines.find(
+      (entry) =>
+        (entry.kind === 'tab' && entry.id === lineMenuFrame.lineId) ||
+        (entry.kind === 'text-band' &&
+          entry.lines.some((textLine) => textLine.id === lineMenuFrame.lineId)),
+    );
+    if (owner === undefined) {
+      return null;
+    }
+    const selection = state.selection;
+    if (
+      selection !== null &&
+      selection.kind === 'lines' &&
+      selection.lineIds.length >= 2 &&
+      selection.lineIds.includes(lineMenuFrame.lineId)
+    ) {
+      const allText = selection.lineIds.every(
+        (lineId) => ribbonLineKind(state.notebook, lineId) === 'text',
+      );
+      const items: LineMenuItem[] = [];
+      if (allText) {
+        items.push({ id: 'merge', label: t('menu.line.merge') });
+      }
+      items.push({
+        id: 'delete-selected',
+        label: `${t('menu.line.deleteSelected')} (${String(selection.lineIds.length)})`,
+        destructive: true,
+      });
+      return {
+        title: `${t('menu.line.titleSelected')}: ${String(selection.lineIds.length)}`,
+        items,
+      };
+    }
+    if (owner.kind === 'text-band') {
+      const items: readonly LineMenuItem[] = [
+        { id: 'split', label: t('menu.line.split') },
+        { id: 'edit-text', label: t('menu.line.editText') },
+        { id: 'select', label: t('menu.line.select') },
+        { id: 'delete', label: t('menu.line.delete'), destructive: true },
+      ];
+      return { title: t('menu.line.title'), items };
+    }
+    const items: readonly LineMenuItem[] = [
+      { id: 'select', label: t('menu.line.select') },
+      { id: 'delete', label: t('menu.line.delete'), destructive: true },
+    ];
+    return { title: t('menu.line.titleSystem'), items };
+  }, [lineMenuFrame, state.notebook, state.selection]);
 
   // ─── Drag-выделение вдоль строки (№36, путь 2, «как в тексте») ─────────
 
@@ -992,7 +1409,12 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       if (target === undefined) {
         return;
       }
-      setTextEdit({ lineId: panel.lineId, textId: target.id, initialValue: target.text });
+      setTextEdit({
+        kind: 'column',
+        lineId: panel.lineId,
+        textId: target.id,
+        initialValue: target.text,
+      });
       setPanel(null);
       dispatch({ type: 'select', selection: null });
     },
@@ -1067,7 +1489,11 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     [textDraft, dispatchIntent, state.notebook.lines.length],
   );
 
-  /** Подтверждение правки текста колонки (6а): edit-column-text, id сохраняется. */
+  /**
+   * Подтверждение правки текста (6а — колонки, Т2а S8 — текст-строки):
+   * интент по цели правки — edit-column-text сохраняет id текста,
+   * edit-text-line сохраняет id строки; оба — один шаг истории (№26).
+   */
   const handleTextEditDone = useCallback(
     (text: string) => {
       const edit = textEdit;
@@ -1075,7 +1501,16 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       if (edit === null) {
         return;
       }
-      dispatchIntent({ type: 'edit-column-text', lineId: edit.lineId, textId: edit.textId, text });
+      if (edit.kind === 'column') {
+        dispatchIntent({
+          type: 'edit-column-text',
+          lineId: edit.lineId,
+          textId: edit.textId,
+          text,
+        });
+        return;
+      }
+      dispatchIntent({ type: 'edit-text-line', lineId: edit.lineId, text });
     },
     [textEdit, dispatchIntent],
   );
@@ -1107,6 +1542,9 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     setPickerVisible(false);
     setTextDraft(null);
     setTextEdit(null);
+    // Меню строки (Т2а S1): аффорданс правки — в чтении рамок нет (№40),
+    // карточка не переживает смену режима.
+    setLineMenuFrame(null);
     stopRibbonDrag();
     dispatch({ type: 'set-mode', mode: isEdit ? 'read' : 'edit' });
   }, [isEdit, stopRibbonDrag]);
@@ -1209,17 +1647,22 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
           от неё считаются автоскролл drag'а и позиция корзины. */}
       <View style={styles.canvasArea} onLayout={handleCanvasAreaLayout}>
         <NotebookCanvas
-          notebook={state.notebook}
+          // Превью размера (A6): с активным драгом ребра канва рисует модель
+          // с пере-собранной длиной — план и картинка перестраиваются по
+          // preview, конвейер и история молчат до отпускания.
+          notebook={renderNotebook}
           widthPx={widthPx}
           selection={canvasSelection}
           onTap={handleTap}
           onLongPress={handleLongPress}
+          onLongPressRelease={handleLongPressRelease}
           // Selection-drag — как ribbonDrag (№40, 4а ревью этапа 6): только
           // в правке — в чтении распознаватель не собирается вовсе.
           onSelectionDragStart={isEdit ? handleSelectionDragStart : undefined}
           onSelectionDragMove={isEdit ? handleSelectionDragMove : undefined}
           onSelectionDragEnd={isEdit ? handleSelectionDragEnd : undefined}
           ribbonDrag={ribbonDrag}
+          resizeEdgeDrag={resizeEdgeDrag}
           scrollYShared={scrollYShared}
           scrollApiRef={scrollApiRef}
         >
@@ -1238,6 +1681,25 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
               previewY={previewY}
               insertLineY={insertLineY}
               insertLineVisible={insertLineVisible}
+            />
+          )}
+          {/* Меню строки (Т2а S1): карточка-якорь на рамке + скрим 10% в
+              слое документа канвы. Интерактивный оверлей (в отличие от
+              pointerEvents="none" drag-оверлея): пока меню открыто, оно
+              перехватывает касания канвы — тап по скриму закрывает, тап по
+              карточке — пункт; скролл ScrollView остаётся живым, карточка
+              едет с документом, оставаясь на рамке. */}
+          {lineMenu !== null && lineMenuFrame !== null && (
+            <LineMenu
+              title={lineMenu.title}
+              items={lineMenu.items}
+              onPressItem={handleLineMenuItemPress}
+              onClose={closeLineMenu}
+              anchorXPx={lineMenuFrame.xPx}
+              anchorYPx={lineMenuFrame.yPx}
+              documentWidthPx={widthPx}
+              documentHeightPx={gesturePlan.heightPx}
+              scrimHeightPx={Math.max(gesturePlan.heightPx, canvasViewportHeightPx ?? 0)}
             />
           )}
         </NotebookCanvas>
@@ -1300,7 +1762,7 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       {(textDraft !== null || textEdit !== null) && (
         <TextEntryModal
           visible
-          kind={textDraft !== null ? textDraft.kind : 'column'}
+          kind={textDraft !== null ? textDraft.kind : textEdit?.kind === 'line' ? 'line' : 'column'}
           initialValue={
             textDraft !== null ? textDraft.initialValue : (textEdit?.initialValue ?? '')
           }

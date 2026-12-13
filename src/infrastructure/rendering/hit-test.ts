@@ -6,7 +6,16 @@
 // Слой Infrastructure (rendering): локальный словарь rendering поверх domain-id
 // (№19); application-типов нет (R3: инфраструктура не импортирует вверх).
 
-import type { HitZone, HitZoneTarget, NotebookDrawPlan, PxRect, RowHandleZone } from './plan';
+import type {
+  HitZone,
+  HitZoneTarget,
+  NotebookDrawPlan,
+  PxRect,
+  RowBandFramePrimitive,
+  RowHandleZone,
+  RowResizeEdgeZone,
+} from './plan';
+import { RESIZE_EDGE_GRAB_WIDTH_PX } from './plan';
 
 /**
  * Результат hit-теста: цель, вычисленная ПЛАНОМ (не приложением) — ячейка или
@@ -87,6 +96,63 @@ export function hitTestRowHandle(
   for (const handle of plan.rowHandles) {
     if (contains(handle.rect, point)) {
       return handle;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hit-тест пунктирной рамки строки-контейнера (Т2а, этап 7, шаг S1): точка
+ * внутри прямоугольника рамки (примитивы плана kind 'rowBandFrame') → рамка —
+ * якорь меню строки (lineId владельца полосы, px документа). Отдельно от
+ * hitTestPlan: рамка — не зона выделения (№5), её обслуживает жест меню
+ * строки; рамки есть только в плане правки (гейт rowHandles, №40) — план
+ * чтения рамок не несёт и тест отвечает null. Порядок проверки — порядок
+ * построения ленты; рамки не пересекаются (зазор ≥ minGapPx), «первая
+ * содержащая» однозначна. Детерминирована (№14). Список рамок читается из
+ * примитивов плана: отдельная hit-таблица (по образцу rowHandles, №36) —
+ * шаг Т2 (захват полосы), S1 хватает готовых примитивов.
+ */
+export function hitTestRowBandFrame(
+  plan: NotebookDrawPlan,
+  point: HitTestPoint,
+): RowBandFramePrimitive | null {
+  for (const primitive of plan.primitives) {
+    if (primitive.kind === 'rowBandFrame' && contains(primitive, point)) {
+      return primitive;
+    }
+  }
+  return null;
+}
+
+/**
+ * Hit-тест ручки вертикального ребра рамки (Т2а, этап 7, S7): точка в узкой
+ * полосе захвата (RESIZE_EDGE_GRAB_WIDTH_PX, кромка — центр) на вертикали
+ * рамки строки → зона ребра (lineId строки, ЧЬЯ длина меняется, и геометрия
+ * сегмента — вход резолвера). Отдельно от hitTestPlan: ребро — не зона
+ * выделения (№5), его обслуживает пан-жест размера; зоны есть только в
+ * плане правки (гейт rowHandles, №40) — план чтения отвечает null. Зоны
+ * стоят на кромках сегментов — над полосой захвата возможен перекрытие с
+ * прямоугольником рамки (hitTestRowBandFrame): приоритет ребра разрешает
+ * ЖЕСТОВЫЙ слой — пан размера стартует первым (Simultaneous-компания, как у
+ * ручек строк №36), меню лонг-тапом живёт на удержании без движения.
+ * Порядок проверки — порядок построения ленты; кромки не совпадают (сегменты
+ * разнесены шириной ≥ минимума A8), «первая содержащая» однозначна.
+ * Детерминирована (№14).
+ */
+export function hitTestRowResizeEdge(
+  plan: NotebookDrawPlan,
+  point: HitTestPoint,
+): RowResizeEdgeZone | null {
+  const halfWidthPx = RESIZE_EDGE_GRAB_WIDTH_PX / 2;
+  for (const zone of plan.resizeEdgeHandles) {
+    if (
+      point.xPx >= zone.xPx - halfWidthPx &&
+      point.xPx < zone.xPx + halfWidthPx &&
+      point.yPx >= zone.yPx &&
+      point.yPx < zone.yPx + zone.heightPx
+    ) {
+      return zone;
     }
   }
   return null;

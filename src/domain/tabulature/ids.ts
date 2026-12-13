@@ -11,6 +11,7 @@ import type { EntityId } from './types';
 export const ID_PREFIXES = {
   notebook: 'nb-',
   tabLine: 'tl-',
+  textBand: 'tb-',
   textLine: 'tx-',
   column: 'c-',
   note: 'n-',

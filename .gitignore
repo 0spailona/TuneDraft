@@ -2,3 +2,5 @@ node_modules/
 dist/
 .expo/
 .idea/
+css bugs/
+design-preview/**/gen/

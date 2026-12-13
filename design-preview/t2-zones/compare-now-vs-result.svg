@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1584 1102" width="1584" height="1102">
+<rect width="100%" height="100%" fill="#efe9dc"/>
+<text x="20" y="28" font-family="Roboto, sans-serif" font-size="17" font-weight="bold" fill="#333">ТЗ «Выравнивание полосы упаковки и рамки» (этап 7): как сейчас → как будет (гибрид «рамка-якорь»)</text>
+<text x="20" y="56" font-family="Roboto, sans-serif" font-size="13" fill="#c92a2a" font-weight="bold">КАК БЫЛО (снимок до рефакторинга «рамка-якорь») — полоса ≠ рамка: стык полос проходит по чужой рамке, хвосты полос без рамок (1 из 2 рамок пересекает границы полос)</text>
+<image x="0" y="64" width="1584" height="481" href="obves.png"/>
+<text x="20" y="578" font-family="Roboto, sans-serif" font-size="13" fill="#2b6cb0" font-weight="bold">ПОСЛЕ РЕФАКТОРИНГА («рамка-якорь», шаг 3) — полоса = рамка по вертикали; стык ячеек rowOffsetsPx = верхняя рамка следующей строки; зазоры и края — «СОЗДАТЬ»; захват Т2 по рамке (0 из 2 по реальной таблице)</text>
+<image x="0" y="586" width="1584" height="481" href="result.png"/>
+<text x="20" y="1088" font-family="Roboto, sans-serif" font-size="11" fill="#8a8577">одна и та же фикстура (1 текст + 1 таб) на настоящем buildNotebookDrawPlan; верх — снимок до шага 3, низ — после (отчёт совпал с эталоном §11.5 ТЗ покоординатно); генераторы: preview-obves.mjs / preview-result.mjs</text>
+</svg>

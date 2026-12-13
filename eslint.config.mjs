@@ -42,6 +42,29 @@ export default tseslint.config(
     },
   },
   {
+    // Сценарии design-preview/*.mjs — самостоятельные node-скрипты (генераторы
+    // SVG/PNG-превью), вне ts-миры: без блока глобалов ESLint считает
+    // console/process/URL неопределёнными (no-undef). Глобалы Node (ESM) —
+    // ровно то, что скрипты реально используют, плюс соседние стандартные.
+    files: ['design-preview/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        console: 'readonly',
+        process: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        Buffer: 'readonly',
+        fetch: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        setInterval: 'readonly',
+        clearInterval: 'readonly',
+        queueMicrotask: 'readonly',
+        AbortController: 'readonly',
+      },
+    },
+  },
+  {
     files: ['src/domain/**/*.{ts,tsx}'],
     rules: {
       // R1: Domain чистый — только относительные импорты внутри слоя

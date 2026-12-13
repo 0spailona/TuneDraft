@@ -15,17 +15,23 @@ import {
   createTextLine,
   deleteColumn,
   deleteLine,
+  deleteLines,
   editColumnText,
   editNoteFret,
+  editTextLine,
   insertColumn,
   insertLine,
   insertNote,
+  mergeTextLines,
   moveLine,
   removeNote,
+  resizeTextLine,
   setBarline,
+  splitTextLine,
 } from '../../domain/tabulature/model';
 import type { HistoryStep } from './history';
 import { emptyHistory, popRedo, popUndo, pushSnapshot } from './history';
+import { ribbonLineKind } from './line-selection';
 import type { ApplyResult, EditorIntent, EditorState, MutationIntent, Selection } from './types';
 
 // ─── Начальное состояние ────────────────────────────────────────────────────
@@ -134,27 +140,65 @@ function runMutation(
         return refusedPosition;
       }
       const line: TabLine = createTabLine(intent.columnCount, gen);
-      return insertLine(notebook, line, intent.position);
+      return insertLine(notebook, line, intent.position, gen);
     }
     case 'insert-text-line': {
       // Та же дисциплина, что у таб-строки (2а): позиция до createTextLine —
-      // отказ вставки не сжигает id строки.
+      // отказ вставки не сжигает id строки. Голая TextLine нормализуется
+      // в полосу из одной строки на границе модели (Т2а A1): fresh id полосы
+      // вставка берёт у gen после своих проверок — отказ не сжигает его.
       const refusedPosition = positionOutOfRange(notebook, intent.position);
       if (refusedPosition !== null) {
         return refusedPosition;
       }
       const line = createTextLine(intent.text, gen);
-      return insertLine(notebook, line, intent.position);
+      return insertLine(notebook, line, intent.position, gen);
     }
     case 'move-line':
       // Drop drag'а (№36): один жест = один moveLine. Контракты id и позиции
       // валидирует модель (line-not-found / position-out-of-range) — id здесь
       // не генерируются, сжигать нечего, дублировать проверки не нужно.
       return moveLine(notebook, intent.lineId, intent.toPosition);
+    case 'edit-text-line':
+      // Правка текста текст-строки (Т2а S8): непустоту после trim и адресацию
+      // по члену полосы валидирует домен ('empty-text' / 'line-not-found');
+      // текст без изменений — no-op без шага истории (ADR-0007, решение 3).
+      return editTextLine(notebook, intent.lineId, intent.text);
     case 'delete-line':
       // Корзина и «вся строка» в «Удалить выбранное» (№36): deleteLine
       // уносит строку любого вида, таб-строка — каскадом колонок (№19).
       return deleteLine(notebook, intent.lineId);
+    case 'delete-lines':
+      // Т2а S3: «Удалить строку» меню строки и «Удалить строки (N)»
+      // мульти-выделения — один интент = одна мутация = один undo-шаг (№26).
+      // Домен резолвит весь набор ДО мутации: отказ части = отказ всего —
+      // на отказе тетрадь, история и карман не тронуты (предупреждение
+      // кладёт конвейер), id не жгутся (№19: deleteLines gen не принимает).
+      return deleteLines(notebook, intent.lineIds);
+    case 'split-text-line':
+      // Разделение текст-строки на лево/право (Т2а S5): адресацию цели,
+      // «одинокая в полосе» (A3) и минимум длины (A8) валидирует домен ДО
+      // выдачи id правой половины — отказ не сжигает id (№19), gen здесь
+      // транспортный (R6). Один интент = один undo-шаг (№26).
+      return splitTextLine(notebook, intent.lineId, gen);
+    case 'merge-text-lines':
+      // Объединение соседних текст-строк (Т2а S6): соседство, виды и смеси
+      // валидирует домен до мутации — единственный код отказа
+      // 'lines-not-mergeable', тетрадь/история/карман не тронуты, gen не
+      // нужен вовсе (id левой/верхней строк и полос выживают, №19).
+      // Один интент = один undo-шаг (№26). memberRows — измеренные UI строки
+      // переноса членов (правка «высота = сумма»): домен пишет сумму в
+      // minRows результата; без карты считает каждый член высотой min 1.
+      return mergeTextLines(notebook, intent.lineIds, intent.memberRows);
+    case 'resize-text-line':
+      // Размер текст-строки (Т2а S7): commit драга ребра рамки — долю
+      // клампует резолвер домена, границы и адресацию цели валидирует
+      // resizeTextLine ('invalid-length' / 'line-not-found' /
+      // 'line-not-text'); no-op (длина без изменений) — та же ссылка
+      // тетради, конвейер не пишет ни историю, ни карман (ADR-0007,
+      // решение 3). gen не нужен — новых id нет (№19). Один интент = один
+      // undo-шаг (№26).
+      return resizeTextLine(notebook, intent.lineId, intent.length);
     case 'delete-selected-columns': {
       // «Удалить выбранное» (№36): атомарная последовательность каскадных
       // удалений колонок (№19) — для конвейера это одна мутация (ровно один
@@ -203,6 +247,17 @@ function runMutation(
 function sanitizeSelection(notebook: Notebook, selection: Selection | null): Selection | null {
   if (selection === null) {
     return null;
+  }
+  if (selection.kind === 'lines') {
+    // Набор строк (Т2а S2) санитизируется ПОТОЧЕЧНО, а не целиком: исчезнувшие
+    // строки отбрасываются, живые остаются — undo удаления одной строки не гасит
+    // выделение остальных, мутация deleteLine одной строки не роняет набор.
+    // Отличие от column-range осознанное: набор — независимые члены, диапазон —
+    // один связный объект («как в тексте»), терять его можно только целиком.
+    // Опустевший набор — стирается: пустое выделение не выражено (Selection |
+    // null), и меню мульти-выделения не должно жить без членов.
+    const alive = selection.lineIds.filter((lineId) => ribbonLineKind(notebook, lineId) !== null);
+    return alive.length > 0 ? { ...selection, lineIds: alive } : null;
   }
   const line = notebook.lines.find((l) => l.id === selection.lineId);
   if (line === undefined || line.kind !== 'tab') {

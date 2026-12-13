@@ -12,7 +12,7 @@
 // поэтому результат не зависит от рендерера (№23). Модель не меняется (№23):
 // проход читает её и строит новое значение-геометрию.
 
-import type { ColumnText, EntityId, Notebook, TabLine, TextLine } from '../tabulature/types';
+import type { ColumnText, EntityId, Notebook, TabLine, TextBand } from '../tabulature/types';
 import { ROW_SPACING_CHARS, TEXT_ROW_SPACING_CHARS } from './config';
 import { columnWidthChars, systemCapacity } from './measure';
 import { wrapTabLine, type WrapColumn } from './wrap';
@@ -23,7 +23,7 @@ import type {
   NotebookLayout,
   RibbonLayoutEntry,
   TabLineLayout,
-  TextLineLayout,
+  TextBandLayout,
 } from './types';
 
 /**
@@ -178,29 +178,44 @@ export function layoutTabLine(line: TabLine, targetWidthChars: number): TabLineL
 }
 
 /**
- * Проход по текст-строке — pass-through (№6, №35): текст-строка не привязана
- * к нотам и колонкам, перенос — забота рендерера с пропорциональным шрифтом
- * (№32); движок лишь сохраняет позицию строки в ленте и сам текст.
+ * Проход по полосе текст-строк (Т2а): одна запись ленты на полосу — зеркало
+ * TextBand (№6). Члены проносятся pass-through (id, текст, доля длины — без
+ * координат, №23/№32); расклад членов бок-о-бок в одной ячейке ряда строит
+ * рендерер по долям. Порядок членов = порядок модели (№6, №14).
  */
-function layoutTextLine(line: TextLine): TextLineLayout & { readonly kind: 'text' } {
-  return { kind: 'text', lineId: line.id, text: line.text };
+function layoutTextBand(band: TextBand): TextBandLayout & { readonly kind: 'text-band' } {
+  return {
+    kind: 'text-band',
+    bandId: band.id,
+    members: band.lines.map((line) =>
+      line.length === undefined
+        ? { lineId: line.id, text: line.text }
+        : { lineId: line.id, text: line.text, length: line.length },
+    ),
+  };
 }
 
 /**
  * Полный проход движка по тетради (№14, №23): каждая строка ленты раскладывается
  * независимо от остальных (№28), порядок ленты сохранён (№6). Таб-строка —
- * связка MEASURE → WRAP → EMIT; текст-строка — pass-through (№6).
+ * связка MEASURE → WRAP → EMIT; полоса текст-строк — одна запись с членами
+ * pass-through (Т2а; временная адаптация S4 «запись на каждую строку полосы»
+ * снята — расклад полосы бок-о-бок в одном ряду, см. docs/ПЛАН-Т2А-…ЭТАП-7.md
+ * §6, правка 2026-12-05 по расхождению с превью).
  *
  * @param notebook тетрадь — корневой агрегат модели (№22)
  * @param targetWidthChars целевая ширина потребителя в символах (№23)
  * @returns layout тетради (NotebookLayout, types.ts)
  */
 export function layoutNotebook(notebook: Notebook, targetWidthChars: number): NotebookLayout {
-  const ribbon: RibbonLayoutEntry[] = notebook.lines.map((line) => {
-    if (line.kind === 'tab') {
-      return { kind: 'tab', ...layoutTabLine(line, targetWidthChars) };
-    }
-    return layoutTextLine(line);
-  });
+  const ribbon: RibbonLayoutEntry[] = notebook.lines.flatMap(
+    (line): readonly RibbonLayoutEntry[] => {
+      if (line.kind === 'tab') {
+        return [{ kind: 'tab', ...layoutTabLine(line, targetWidthChars) }];
+      }
+      // Полоса (Т2а): одна запись ленты на полосу, члены pass-through.
+      return [layoutTextBand(line)];
+    },
+  );
   return { ribbon };
 }

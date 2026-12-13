@@ -43,8 +43,13 @@ import type { SharedValue } from 'react-native-reanimated';
 import type { EntityId, Notebook } from '../../domain/tabulature/types';
 import { hitTestPlan, hitTestRowHandle } from './hit-test';
 import type { HitTestPoint, HitTestResult } from './hit-test';
-import { applyDrawWindow, buildFullDrawPlan, computeDrawWindow } from './plan';
-import type { RowHandleZone, SelectionTarget } from './plan';
+import {
+  applyDrawWindow,
+  buildFullDrawPlan,
+  computeDrawWindow,
+  RESIZE_EDGE_GRAB_WIDTH_PX,
+} from './plan';
+import type { RowHandleZone, RowResizeEdgeZone, SelectionTarget } from './plan';
 import {
   buildNotebookPicture,
   createSkiaTextLineMeasurer,
@@ -85,6 +90,16 @@ export interface NotebookCanvasProps {
    */
   readonly onLongPress?: (event: LongPressEvent) => void;
   /**
+   * Отпускание после лонг-тапа БЕЗ движения (Т2а, этап 7, S1): событие той же
+   * формы, что onLongPress, доставляется на ОТПУСКАНИИ пальца после
+   * активировавшегося (≥300 мс) лонг-тапа, если смещение за удержание не
+   * вышло за LONG_PRESS_MOVE_SLOP_PX. Движение по ходу удержания событие
+   * отменяет: жест резервируется под захват контейнера (план Т2) — меню
+   * строки по такому жесту не открывается. Выбор действия — забота
+   * приложения, не канвы.
+   */
+  readonly onLongPressRelease?: (event: LongPressEvent) => void;
+  /**
    * Начало drag-выделения вдоль строки (№36, путь 2): жест активируется
    * горизонтальным смещением, доставляется hit-тест ТОЧКИ КАСАНИЯ (до
    * порога активации) — якорь выделения. null — drag начался вне зон,
@@ -107,6 +122,14 @@ export interface NotebookCanvasProps {
    * активация — только с ручки строки, тело строки остаётся прокрутке.
    */
   readonly ribbonDrag?: RibbonDragHandlers;
+  /**
+   * Драг размера текст-строки за вертикальное ребро рамки (Т2а, этап 7,
+   * S7). Не задан — жест неактивен и план строится без ручек рёбер
+   * (resizeEdgeHandles: []): чтение не несёт hit-геометрии размера вовсе.
+   * Разведение жест/скролл — то же, что у drag'а строк: активация только
+   * с ребра (worklet-скан), тело строки остаётся прокрутке.
+   */
+  readonly resizeEdgeDrag?: ResizeEdgeDragHandlers;
   /**
    * Слот оверлея drag'а (№36): дети канвы рендерятся внутри скролла поверх
    * картинки, в координатах ДОКУМЕНТА (плавающий превью строки, линия
@@ -159,6 +182,22 @@ export interface RibbonDragHandlers {
   readonly onCancel: () => void;
 }
 
+/**
+ * Обработчики драга размера (Т2а S7): точки — в px документа (координаты
+ * канвы). onStart доставляет зону ребра из плана — lineId строки, ЧЬЯ длина
+ * меняется, и геометрию сегмента (вход резолвера домена).
+ */
+export interface ResizeEdgeDragHandlers {
+  /** Драг начался на ребре: зона ребра плана, точка захвата. */
+  readonly onStart: (zone: RowResizeEdgeZone, start: HitTestPoint) => void;
+  /** Движение активного драга: текущая точка пальца. */
+  readonly onMove: (point: HitTestPoint) => void;
+  /** Палец отпущен: финальная точка; commit/no-op решает приложение. */
+  readonly onEnd: (point: HitTestPoint) => void;
+  /** Жест отнят системой — без мутации, preview сбрасывает приложение. */
+  readonly onCancel: () => void;
+}
+
 /** Управление прокруткой канвы (№36): автоскролл drag'а у краёв вьюпорта. */
 export interface RibbonScrollApi {
   scrollTo(yPx: number): void;
@@ -202,8 +241,53 @@ function findHandleLineIdWorklet(
   return null;
 }
 
+/**
+ * Зона ребра для worklet-скана (Т2а S7): сериализуемая вырезка
+ * RowResizeEdgeZone — план пересобирается при каждом превью драга, а
+ * shared value хранит простой объект (как WorkletHandleRect у drag'а строк).
+ */
+interface WorkletResizeEdge {
+  readonly zone: RowResizeEdgeZone;
+}
+
+/**
+ * Скан ребра в worklet'е (Т2а S7): та же арифметика полосы захвата вокруг
+ * кромки, что и в hitTestRowResizeEdge (hit-test.ts) — двойник сознателен
+ * (та же причина, что у findHandleLineIdWorklet выше; совпадение логики
+ * пинится тестами hit-test.ts). Возвращает зону целиком — onStart экрана
+ * получает готовый вход резолвера.
+ */
+function findResizeEdgeWorklet(
+  edges: readonly WorkletResizeEdge[],
+  xPx: number,
+  yPx: number,
+): RowResizeEdgeZone | null {
+  'worklet';
+  const halfWidthPx = RESIZE_EDGE_GRAB_WIDTH_PX / 2;
+  for (const edge of edges) {
+    const zone = edge.zone;
+    if (
+      xPx >= zone.xPx - halfWidthPx &&
+      xPx < zone.xPx + halfWidthPx &&
+      yPx >= zone.yPx &&
+      yPx < zone.yPx + zone.heightPx
+    ) {
+      return zone;
+    }
+  }
+  return null;
+}
+
 /** Порог активации drag'а строки (№36): как activeOffset drag-выделения. */
 const DRAG_SLOP_PX = 10;
+
+/**
+ * Порог «с движением» для лонг-тапа (Т2а S1): смещение пальца за удержание
+ * сверх этого — отпускание не доставляется (жест резервируется под захват
+ * Т2). Тот же порядок, что дефолтный maxDist распознавателя LongPress ДО
+ * активации — правило «движение отменяет меню» едино до и после 300 мс.
+ */
+const LONG_PRESS_MOVE_SLOP_PX = 10;
 
 /**
  * Рендер тетради на Skia-канве (№23): детерминированная цепочка
@@ -217,10 +301,12 @@ export function NotebookCanvas({
   selection,
   onTap,
   onLongPress,
+  onLongPressRelease,
   onSelectionDragStart,
   onSelectionDragMove,
   onSelectionDragEnd,
   ribbonDrag,
+  resizeEdgeDrag,
   children,
   onScrollYChange,
   scrollYShared,
@@ -241,6 +327,10 @@ export function NotebookCanvas({
   // 4а): экран мерит ёмкость по тому же шрифту, замер кешируется в skia.ts.
   const fonts = getNotebookFonts();
   const advancePx = measureMonoAdvancePx(fonts.fretDigits);
+  // Advance шрифта меток строя (№2): левый резерв полосы оборачивает буквы
+  // без лишнего воздуха (равные паддинги рамки). Тот же общий шрифт, что и
+  // у экрана — замер кешируется, планы канвы и жестов совпадают.
+  const tuningLabelAdvancePx = measureMonoAdvancePx(fonts.tuningLabels);
   const measurer = useMemo(() => createSkiaTextLineMeasurer(fonts.textLine), [fonts]);
 
   // Полный план (№28): строится один раз на изменение контента (модель, ширина,
@@ -254,15 +344,26 @@ export function NotebookCanvas({
       buildFullDrawPlan(notebook, {
         theme,
         advancePx,
+        tuningLabelAdvancePx,
         widthPx,
         measurer,
         selection,
         // Ручки — hit-геометрия drag'а (№36), а drag приходит только из правки
         // (№40): в чтении план без ручек — hitTestRowHandle и worklet-скан
-        // отвечают пустотой, ключ 𝄢 остаётся частью нотации таб-строки.
-        rowHandles: ribbonDrag !== undefined,
+        // отвечают пустотой. Ручки рёбер размера (Т2а S7) — та же
+        // правка-only hit-геометрия: гейт общий, в чтении зон размера нет.
+        rowHandles: ribbonDrag !== undefined || resizeEdgeDrag !== undefined,
       }),
-    [notebook, widthPx, advancePx, measurer, selection, ribbonDrag],
+    [
+      notebook,
+      widthPx,
+      advancePx,
+      tuningLabelAdvancePx,
+      measurer,
+      selection,
+      ribbonDrag,
+      resizeEdgeDrag,
+    ],
   );
 
   // Прокрутка (№28): верх вьюпорта в координатах документа. Локальные
@@ -369,6 +470,18 @@ export function NotebookCanvas({
   useLayoutEffect(() => {
     handlesShared.value = handleRects;
   }, [handleRects, handlesShared]);
+  // Ручки рёбер размера для worklet'а (Т2а S7): тот же приём, что и
+  // handlesShared — обновление в layout-эффекте, отставание на кадр
+  // сознательно (активация читает геометрию прошлого кадра). В чтении
+  // таблица пуста: план строится без ручек (№40).
+  const resizeEdgeRects = useMemo(
+    () => plan.resizeEdgeHandles.map((zone): WorkletResizeEdge => ({ zone })),
+    [plan],
+  );
+  const resizeEdgesShared = useSharedValue<readonly WorkletResizeEdge[]>([]);
+  useLayoutEffect(() => {
+    resizeEdgesShared.value = resizeEdgeRects;
+  }, [resizeEdgeRects, resizeEdgesShared]);
   // Координация пан-жеста drag'а и лонг-тапа (№36): точка захвата, ручка под
   // ней, признак активного drag'а и «лонг-тап на ручке распознан» (режим
   // корзины). Shared values: решение об активации принимает UI-поток без
@@ -377,6 +490,17 @@ export function NotebookCanvas({
   const dragHandleShared = useSharedValue<EntityId | null>(null);
   const dragActiveShared = useSharedValue(false);
   const deleteArmedShared = useSharedValue(false);
+  // Лонг-тап «с движением/без» (Т2а S1): точка КАСАНИЯ и признак смещения за
+  // удержание. Старт пишет onTouchesDown (пиннинг пальца — приём
+  // dragTouchIdShared: жест следует за первым касанием последовательности),
+  // смещение копит onTouchesMove (до активации движущийся лонг-тап проваливает
+  // распознаватель сам — maxDist; здесь — движение ПОСЛЕ 300 мс), onEnd
+  // доставляет отпускание только без движения. −1 — активной последователь-
+  // ности нет.
+  const longPressPointerIdShared = useSharedValue(-1);
+  const longPressStartXShared = useSharedValue(0);
+  const longPressStartYShared = useSharedValue(0);
+  const longPressMovedShared = useSharedValue(false);
   // Идентификатор пальца drag'а (3-й тур ревью этапа 6, находка 3): жест
   // живёт в координатах ПЕРВОГО касания последовательности — второй палец
   // (ладонь на планшете) не переписывает ни точку захвата, ни ручку, а его
@@ -429,6 +553,21 @@ export function NotebookCanvas({
         handleLineId: hitTestRowHandle(planRef.current, point)?.lineId ?? null,
       });
   }, [onLongPress]);
+  // Отпускание без движения (Т2а S1): та же схема JS-разрешения над
+  // актуальным планом (planRef), что у активации. Точка события — КАСАНИЕ
+  // (старт удержания), не позиция пальца на отпускании: без движения они
+  // совпадают в пределах slop, а якорь меню — место нажатия.
+  const onLongPressReleasePoint = useMemo(() => {
+    if (onLongPressRelease === undefined) {
+      return undefined;
+    }
+    return (point: HitTestPoint) =>
+      onLongPressRelease({
+        point,
+        hit: hitTestPlan(planRef.current, point),
+        handleLineId: hitTestRowHandle(planRef.current, point)?.lineId ?? null,
+      });
+  }, [onLongPressRelease]);
   const longPress = useMemo(
     () =>
       Gesture.LongPress()
@@ -440,6 +579,51 @@ export function NotebookCanvas({
         // удерж при прокрутке), а стык «в точку» 250 мс сделал бы жест
         // слишком чувствительным.
         .minDuration(300)
+        .onTouchesDown((event) => {
+          'worklet';
+          // Пиннинг пальца (приём dragTouchIdShared, 3-й тур ревью этапа 6,
+          // находка 3): точку КАСАНИЯ ставит только ПЕРВОЕ касание
+          // последовательности; changedTouches несёт именно новое касание.
+          if (longPressPointerIdShared.value !== -1) {
+            return;
+          }
+          const touch = event.changedTouches[0];
+          if (touch === undefined) {
+            return;
+          }
+          longPressPointerIdShared.value = touch.id;
+          longPressStartXShared.value = touch.x;
+          longPressStartYShared.value = touch.y;
+          longPressMovedShared.value = false;
+        })
+        .onTouchesMove((event) => {
+          'worklet';
+          // Смещение за удержание (Т2а S1): вышло за slop — отпускание не
+          // доставляется, жест резервируется под захват контейнера (Т2).
+          const touch = event.allTouches.find(
+            (candidate) => candidate.id === longPressPointerIdShared.value,
+          );
+          if (touch === undefined) {
+            return;
+          }
+          const deltaX = touch.x - longPressStartXShared.value;
+          const deltaY = touch.y - longPressStartYShared.value;
+          if (Math.hypot(deltaX, deltaY) > LONG_PRESS_MOVE_SLOP_PX) {
+            longPressMovedShared.value = true;
+          }
+        })
+        .onTouchesUp((event) => {
+          'worklet';
+          // Пиннутый палец поднят — последовательность завершена: следующий
+          // лонг-тап пиннится заново (подъём второго пальца состояние не
+          // трогает).
+          const lifted = event.changedTouches.find(
+            (candidate) => candidate.id === longPressPointerIdShared.value,
+          );
+          if (lifted !== undefined) {
+            longPressPointerIdShared.value = -1;
+          }
+        })
         .onStart((event) => {
           'worklet';
           // Ручка под лонг-тапом (№36) ставит drag в режим корзины: первое
@@ -457,8 +641,31 @@ export function NotebookCanvas({
           if (onLongPressPoint !== undefined) {
             runOnJS(onLongPressPoint)({ xPx: event.x, yPx: event.y });
           }
+        })
+        .onEnd(() => {
+          'worklet';
+          // Отпускание БЕЗ движения (Т2а S1): точка — КАСАНИЕ (старт
+          // удержания). Событие отпускания не зависит от того, на что
+          // пришлась активация (пустое место/зона/ручка) — выбор действия
+          // на стороне приложения.
+          if (!longPressMovedShared.value && onLongPressReleasePoint !== undefined) {
+            runOnJS(onLongPressReleasePoint)({
+              xPx: longPressStartXShared.value,
+              yPx: longPressStartYShared.value,
+            });
+          }
         }),
-    [onLongPressPoint, handlesShared, deleteArmedShared, ribbonDrag],
+    [
+      onLongPressPoint,
+      onLongPressReleasePoint,
+      handlesShared,
+      deleteArmedShared,
+      longPressPointerIdShared,
+      longPressStartXShared,
+      longPressStartYShared,
+      longPressMovedShared,
+      ribbonDrag,
+    ],
   );
 
   // Drag-выделение вдоль строки (№36, путь 2): горизонтальное смещение
@@ -653,6 +860,116 @@ export function NotebookCanvas({
     deleteArmedShared,
     dragTouchIdShared,
   ]);
+  // Драг размера текст-строки за ребро рамки (Т2а S7): тот же шаблон
+  // manualActivation, что у drag'а строк (№36) — активация только с ребра
+  // (worklet-скан полосы захвата вокруг кромки), тело строки и мимо рёбер —
+  // провал, касание возвращается прокрутке. Пиннинг первого пальца и
+  // завершение по поднятию пиннутого — те же уроки multi-touch (ревью
+  // этапа 6, находка 3).
+  const resizeEdgeStartShared = useSharedValue<HitTestPoint | null>(null);
+  const resizeEdgeZoneShared = useSharedValue<RowResizeEdgeZone | null>(null);
+  const resizeEdgeActiveShared = useSharedValue(false);
+  const resizeEdgeTouchIdShared = useSharedValue(-1);
+  const onResizeEdgeStart = useMemo(() => resizeEdgeDrag?.onStart, [resizeEdgeDrag]);
+  const onResizeEdgeMove = useMemo(() => resizeEdgeDrag?.onMove, [resizeEdgeDrag]);
+  const onResizeEdgeEnd = useMemo(() => resizeEdgeDrag?.onEnd, [resizeEdgeDrag]);
+  const onResizeEdgeCancel = useMemo(() => resizeEdgeDrag?.onCancel, [resizeEdgeDrag]);
+  const resizeEdgePan = useMemo(() => {
+    if (
+      onResizeEdgeStart === undefined ||
+      onResizeEdgeMove === undefined ||
+      onResizeEdgeEnd === undefined ||
+      onResizeEdgeCancel === undefined
+    ) {
+      return undefined;
+    }
+    return Gesture.Pan()
+      .manualActivation(true)
+      .onTouchesDown((event) => {
+        'worklet';
+        if (resizeEdgeTouchIdShared.value !== -1) {
+          return;
+        }
+        const touch = event.changedTouches[0];
+        if (touch === undefined) {
+          return;
+        }
+        resizeEdgeTouchIdShared.value = touch.id;
+        resizeEdgeStartShared.value = { xPx: touch.x, yPx: touch.y };
+        resizeEdgeZoneShared.value = findResizeEdgeWorklet(
+          resizeEdgesShared.value,
+          touch.x,
+          touch.y,
+        );
+      })
+      .onTouchesMove((event, manager) => {
+        'worklet';
+        const touch =
+          event.allTouches.find((candidate) => candidate.id === resizeEdgeTouchIdShared.value) ??
+          event.allTouches[0];
+        const start = resizeEdgeStartShared.value;
+        if (touch === undefined || start === null) {
+          return;
+        }
+        if (resizeEdgeActiveShared.value) {
+          runOnJS(onResizeEdgeMove)({ xPx: touch.x, yPx: touch.y });
+          return;
+        }
+        const moved =
+          Math.abs(touch.x - start.xPx) > DRAG_SLOP_PX ||
+          Math.abs(touch.y - start.yPx) > DRAG_SLOP_PX;
+        const zone = resizeEdgeZoneShared.value;
+        if (zone !== null && moved) {
+          // Ребро + смещение — драг размера (Т2а S7): preview и commit на
+          // отпускании решает приложение. Активация забирает касание у
+          // прокрутки.
+          resizeEdgeActiveShared.value = true;
+          manager.activate();
+          runOnJS(onResizeEdgeStart)(zone, start);
+          return;
+        }
+        if (zone === null && moved) {
+          // Мимо рёбер — провал: касание возвращается прокрутке.
+          manager.fail();
+        }
+      })
+      .onTouchesUp((event) => {
+        'worklet';
+        const lifted = event.changedTouches.find(
+          (candidate) => candidate.id === resizeEdgeTouchIdShared.value,
+        );
+        if (lifted === undefined) {
+          return;
+        }
+        if (resizeEdgeActiveShared.value) {
+          runOnJS(onResizeEdgeEnd)({ xPx: lifted.x, yPx: lifted.y });
+        }
+        resizeEdgeStartShared.value = null;
+        resizeEdgeZoneShared.value = null;
+        resizeEdgeActiveShared.value = false;
+        resizeEdgeTouchIdShared.value = -1;
+      })
+      .onTouchesCancelled(() => {
+        'worklet';
+        if (resizeEdgeActiveShared.value) {
+          runOnJS(onResizeEdgeCancel)();
+        }
+        resizeEdgeStartShared.value = null;
+        resizeEdgeZoneShared.value = null;
+        resizeEdgeActiveShared.value = false;
+        resizeEdgeTouchIdShared.value = -1;
+      });
+  }, [
+    onResizeEdgeStart,
+    onResizeEdgeMove,
+    onResizeEdgeEnd,
+    onResizeEdgeCancel,
+    resizeEdgesShared,
+    resizeEdgeStartShared,
+    resizeEdgeZoneShared,
+    resizeEdgeActiveShared,
+    resizeEdgeTouchIdShared,
+  ]);
   // Simultaneous, а не Exclusive: условия жестов не пересекаются (тап — до
   // 250 мс без смещения, лонг-тап — от 300 мс на месте, drag — от 10 px по
   // горизонтали), и drag обязан выживать после «медленного» старта, когда
@@ -663,9 +980,10 @@ export function NotebookCanvas({
   // касание достаётся только drag'у строки.
   const gestures = useMemo(() => {
     const all = selectionDrag === undefined ? [tap, longPress] : [tap, longPress, selectionDrag];
-    const composed = rowDrag === undefined ? all : [...all, rowDrag];
+    const withRowDrag = rowDrag === undefined ? all : [...all, rowDrag];
+    const composed = resizeEdgePan === undefined ? withRowDrag : [...withRowDrag, resizeEdgePan];
     return Gesture.Simultaneous(...composed);
-  }, [tap, longPress, selectionDrag, rowDrag]);
+  }, [tap, longPress, selectionDrag, rowDrag, resizeEdgePan]);
 
   // Канва не ниже вьюпорта: канва вмещает весь документ (полная высота полного
   // плана — решение 4: окно №28 режет примитивы, не геометрию), но при

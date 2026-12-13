@@ -12,11 +12,12 @@ import {
   addColumnText,
   createNotebook,
   createTabLine,
+  createTextBand,
   createTextLine,
   insertLine,
   insertNote,
 } from '../../../domain/tabulature/model';
-import type { Notebook, TabLine, TextLine } from '../../../domain/tabulature/types';
+import type { ModelErrorCode, Notebook, TabLine, TextBand } from '../../../domain/tabulature/types';
 
 // ─── Помощники ──────────────────────────────────────────────────────────────
 
@@ -33,25 +34,27 @@ function baseState(): { state: EditorState; line: TabLine; notebook: Notebook } 
   const gen = createIdGenerator();
   let nb = createNotebook('Тестовая', gen);
   const line = createTabLine(4, gen);
-  nb = must(insertLine(nb, line, 0));
+  nb = must(insertLine(nb, line, 0, gen));
   return { state: initialEditorState(nb, 'edit'), line, notebook: nb };
 }
 
-/** Фикстура «таб / текст / таб» — три строки ленты в режиме правки. */
+/** Фикстура «таб / текст / таб» — три строки ленты в режиме правки.
+ *  Текст-строка хранится полосой из одной строки (Т2а A1): в ленте
+ *  только TabLine | TextBand, адресация — по id полосы. */
 function threeLineState(): {
   state: EditorState;
   tabA: TabLine;
-  text: TextLine;
+  text: TextBand;
   tabB: TabLine;
 } {
   const gen = createIdGenerator();
   let nb = createNotebook('Тестовая', gen);
   const tabA = createTabLine(4, gen);
-  const text = createTextLine('Припев', gen);
+  const text = createTextBand([createTextLine('Припев', gen)], gen);
   const tabB = createTabLine(2, gen);
-  nb = must(insertLine(nb, tabA, 0));
-  nb = must(insertLine(nb, text, 1));
-  nb = must(insertLine(nb, tabB, 2));
+  nb = must(insertLine(nb, tabA, 0, gen));
+  nb = must(insertLine(nb, text, 1, gen));
+  nb = must(insertLine(nb, tabB, 2, gen));
   return { state: initialEditorState(nb, 'edit'), tabA, text, tabB };
 }
 
@@ -868,7 +871,12 @@ describe('операции строк и текстов (№36, №35)', () => {
   it('insert-text-line вставляет текст-строку с заданным текстом', () => {
     const { state } = baseState();
     const s = apply(state, { type: 'insert-text-line', position: 0, text: 'Припев' }, null);
-    expect(s.notebook.lines[0]).toMatchObject({ kind: 'text', text: 'Припев' });
+    // Голая TextLine нормализуется в полосу из одной строки (Т2а A1):
+    // id полосы свежий (tb-), id самой текст-строки сохранён.
+    expect(s.notebook.lines[0]).toMatchObject({
+      kind: 'text-band',
+      lines: [{ kind: 'text', text: 'Припев' }],
+    });
   });
 
   it('insertLine с недопустимой позицией даёт предупреждение без мутации', () => {
@@ -1125,6 +1133,169 @@ describe('перенос и удаление строк (№36)', () => {
     expect(refused.warning?.code).toBe('invalid-notebook');
     expect(refused.notebook).toBe(state.notebook);
     expect(refused.history).toBe(state.history);
+  });
+});
+
+// ─── Удаление набором строк (Т2а S3): один интент = один шаг истории (№26) ──
+
+/** Фикстура «полоса(верх,низ) / таб / полоса(одиночка)» в режиме правки (Т2а S3). */
+function bandedState(): { state: EditorState; bandX: TextBand; tab: TabLine; bandY: TextBand } {
+  const gen = createIdGenerator();
+  let nb = createNotebook('Набор', gen);
+  const bandX = createTextBand([createTextLine('верх', gen), createTextLine('низ', gen)], gen);
+  nb = must(insertLine(nb, bandX, 0, gen));
+  nb = must(insertLine(nb, createTabLine(4, gen), 1, gen));
+  nb = must(insertLine(nb, createTextLine('одиночка', gen), 2, gen));
+  return {
+    state: initialEditorState(nb, 'edit'),
+    bandX,
+    tab: nb.lines[1] as TabLine,
+    bandY: nb.lines[2] as TextBand,
+  };
+}
+
+describe('delete-lines: удаление набором строк (Т2а S3)', () => {
+  it('удаляет член пары: сосед выживает; ровно один undo-шаг, undo/redo симметричны', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    const deleted = apply(f.state, { type: 'delete-lines', lineIds: [top.id] }, pocket);
+
+    // Полоса X жива с тем же id, выжил нижний член; соседние строки целы.
+    const band = deleted.notebook.lines[0];
+    if (band === undefined || band.kind !== 'text-band') {
+      throw new Error('тест сломан: ожидали полосу на месте пары');
+    }
+    expect(band.id).toBe(f.bandX.id);
+    expect(band.lines.map((m) => m.id)).toEqual([f.bandX.lines[1]?.id]);
+    expect(deleted.notebook.lines.map((l) => l.id)).toEqual([f.bandX.id, f.tab.id, f.bandY.id]);
+    // Один интент = один шаг истории и один эффект кармана (№26).
+    expect(deleted.history.undo).toHaveLength(1);
+    expect(deleted.history.undo[0]).toBe(f.state.notebook);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(deleted.notebook);
+
+    // Undo возвращает ровно прежнее состояние; redo снова удаляет член.
+    const restored = apply(deleted, { type: 'undo' }, null);
+    expect(restored.notebook).toBe(f.state.notebook);
+    const back = apply(restored, { type: 'redo' }, null);
+    expect(back.notebook).toBe(deleted.notebook);
+  });
+
+  it('удаляет таб-систему каскадом (№19) — поведение прежнего delete-line', () => {
+    const f = bandedState();
+    const pocket = makePocket();
+
+    const deleted = apply(f.state, { type: 'delete-lines', lineIds: [f.tab.id] }, pocket);
+
+    expect(deleted.notebook.lines.map((l) => l.id)).toEqual([f.bandX.id, f.bandY.id]);
+    // Каскад: ни один id содержимого системы не живёт в новой тетради.
+    expect(JSON.stringify(deleted.notebook)).not.toContain(f.tab.columns[0].id);
+    expect(deleted.history.undo).toHaveLength(1);
+    expect(pocket.writes).toHaveLength(1);
+    const restored = apply(deleted, { type: 'undo' }, null);
+    expect(restored.notebook).toBe(f.state.notebook);
+  });
+
+  it('удаляет набор [система, член пары, полоса] одним шагом истории (№26)', () => {
+    const f = bandedState();
+    const bottom = f.bandX.lines[1];
+    if (bottom === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    const deleted = apply(
+      f.state,
+      { type: 'delete-lines', lineIds: [f.tab.id, bottom.id, f.bandY.id] },
+      pocket,
+    );
+
+    // Жива только полоса X с выжившим верхним членом.
+    expect(deleted.notebook.lines).toHaveLength(1);
+    const only = deleted.notebook.lines[0];
+    if (only === undefined || only.kind !== 'text-band') {
+      throw new Error('тест сломан: ожидали полосу в итоговой ленте');
+    }
+    expect(only.id).toBe(f.bandX.id);
+    expect(only.lines.map((m) => m.id)).toEqual([f.bandX.lines[0]?.id]);
+    // Весь набор — один undo-шаг (№25): первый undo возвращает всю ленту.
+    expect(deleted.history.undo).toHaveLength(1);
+    expect(deleted.history.undo[0]).toBe(f.state.notebook);
+    expect(pocket.writes).toHaveLength(1);
+
+    const restored = apply(deleted, { type: 'undo' }, null);
+    expect(restored.notebook).toBe(f.state.notebook);
+    const back = apply(restored, { type: 'redo' }, null);
+    expect(back.notebook).toBe(deleted.notebook);
+  });
+
+  it('отказ части набора = отказ всего: без мутации, истории и кармана', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    const refused = apply(
+      f.state,
+      { type: 'delete-lines', lineIds: [top.id, f.tab.id, 'ghost-line'] },
+      pocket,
+    );
+
+    expect(refused.warning?.code).toBe('line-not-found');
+    expect(refused.notebook).toBe(f.state.notebook); // член не удалён, система цела
+    expect(refused.history).toBe(f.state.history); // история не пишется (№25)
+    expect(pocket.writes).toHaveLength(0); // карман не тронут (№26)
+  });
+
+  it('пустой набор — предупреждение invalid-notebook без мутации', () => {
+    const f = bandedState();
+    const pocket = makePocket();
+    const refused = apply(f.state, { type: 'delete-lines', lineIds: [] }, pocket);
+    expect(refused.warning?.code).toBe('invalid-notebook');
+    expect(refused.notebook).toBe(f.state.notebook);
+    expect(refused.history).toBe(f.state.history);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('выделение санитизируется по итогам: выжившие остаются, пустой набор стирается', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    const bottom = f.bandX.lines[1];
+    if (top === undefined || bottom === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    // Набор выделения шире набора удаления: таб-система и нижний член уходят,
+    // верхний член жив — выделение сужается до него (поточечно, как в S2).
+    const selected: EditorState = {
+      ...f.state,
+      selection: { kind: 'lines', lineIds: [top.id, bottom.id, f.tab.id] },
+    };
+    const deleted = apply(selected, { type: 'delete-lines', lineIds: [bottom.id, f.tab.id] }, null);
+    expect(deleted.selection).toEqual({ kind: 'lines', lineIds: [top.id] });
+
+    // Все выделенные удалены — «призрачное» меню не доходит до экрана: null.
+    const wiped = apply(deleted, { type: 'delete-lines', lineIds: [top.id] }, null);
+    expect(wiped.selection).toBeNull();
+  });
+
+  it('в режиме чтения delete-lines заглушен гейтингом (№40)', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const readState: EditorState = { ...f.state, mode: 'read' };
+    const pocket = makePocket();
+    const s = apply(readState, { type: 'delete-lines', lineIds: [top.id] }, pocket);
+    expect(s).toBe(readState); // состояние не менялось вовсе — ввод игнорируется
+    expect(pocket.writes).toHaveLength(0);
   });
 });
 
@@ -1436,7 +1607,7 @@ describe('выделение и initialEditorState', () => {
     const gen = createIdGenerator();
     let nb = state.notebook;
     const textLine = createTextLine('Припев', gen);
-    nb = must(insertLine(nb, textLine, 1));
+    nb = must(insertLine(nb, textLine, 1, gen));
     const withTextLine: EditorState = { ...state, notebook: nb };
 
     let s = apply(
@@ -1637,5 +1808,623 @@ describe('выделение-диапазон колонок (№36, путь 2)
     const s = apply(withRange, { type: 'insert-tab-line', position: 3, columnCount: 1 }, null);
     // Выделение-диапазон к текст-строке не применяется (№36) — стирается.
     expect(s.selection).toBeNull();
+  });
+});
+
+// ─── Выделение-набор строк (Т2а S2): санитизация ─────────────────────────────
+
+describe('выделение-набор строк (Т2а S2): санитизация', () => {
+  it('чужая мутация отбрасывает исчезнувшие строки набора, живые остаются', () => {
+    const f = threeLineState();
+    const textId = f.text.lines[0].id;
+    const selected: EditorState = {
+      ...f.state,
+      selection: { kind: 'lines', lineIds: [f.tabA.id, textId, f.tabB.id] },
+    };
+    // Удаление таб-строки (верхнеуровневая строка ленты) — член набора исчезает.
+    const s = apply(selected, { type: 'delete-line', lineId: f.tabB.id }, null);
+    // Поточечная санитизация (отличие от column-range): набор не стирается
+    // целиком — из него уходят только исчезнувшие члены (строка полосы жива).
+    expect(s.selection).toEqual({ kind: 'lines', lineIds: [f.tabA.id, textId] });
+  });
+
+  it('undo убирает из набора исчезнувшую строку; redo набор не достраивает', () => {
+    const f = threeLineState();
+    const s1 = apply(f.state, { type: 'insert-tab-line', position: 3, columnCount: 2 }, null);
+    const inserted = s1.notebook.lines[3];
+    if (inserted === undefined || inserted.kind !== 'tab') {
+      throw new Error('тест сломан: строка не вставилась конвейером');
+    }
+    const selected: EditorState = {
+      ...s1,
+      selection: { kind: 'lines', lineIds: [f.tabA.id, inserted.id] },
+    };
+    // Undo откатывает вставку — вставленная строка исчезает из набора.
+    const s2 = apply(selected, { type: 'undo' }, null);
+    expect(s2.selection).toEqual({ kind: 'lines', lineIds: [f.tabA.id] });
+    // Redo возвращает строку в тетрадь, но НЕ в набор: санитизация режет
+    // существующее выделение и не помнит отброшенных членов (как у range).
+    const s3 = apply(s2, { type: 'redo' }, null);
+    expect(s3.selection).toEqual({ kind: 'lines', lineIds: [f.tabA.id] });
+  });
+
+  it('опустевший набор стирается: живых членов не осталось', () => {
+    const f = threeLineState();
+    const selected: EditorState = {
+      ...f.state,
+      selection: { kind: 'lines', lineIds: [f.tabB.id] },
+    };
+    const s = apply(selected, { type: 'delete-line', lineId: f.tabB.id }, null);
+    expect(s.selection).toBeNull();
+  });
+
+  it('валидный набор (таб + строка полосы) переживает чужую мутацию без изменений', () => {
+    const f = threeLineState();
+    const textId = f.text.lines[0].id;
+    const selection = { kind: 'lines', lineIds: [f.tabA.id, textId] } as const;
+    const selected: EditorState = { ...f.state, selection };
+    const s = apply(selected, { type: 'insert-tab-line', position: 3, columnCount: 2 }, null);
+    expect(s.selection).toEqual(selection);
+  });
+});
+
+// ─── split-text-line (Т2а S5): разделение текст-строки ─────────────────────
+
+describe('split-text-line (Т2а S5): разделение, история, отказы', () => {
+  /** Тетрадь с полосой из одной строки в режиме правки (длина — доля или вся ширина). */
+  function soloBandState(
+    text = 'Припев',
+    length?: number,
+  ): {
+    state: EditorState;
+    soloId: string;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const band = createTextBand([createTextLine(text, gen, length)], gen);
+    nb = must(insertLine(nb, band, 0, gen));
+    return { state: initialEditorState(nb, 'edit'), soloId: band.lines[0].id };
+  }
+
+  /** Тетрадь с полосой-парой (Т2а A3): разделение refusal-цель. */
+  function pairBandState(): { state: EditorState; leftId: string; rightId: string } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const band = createTextBand(
+      [createTextLine('Левая', gen, 0.4), createTextLine('Правая', gen, 0.6)],
+      gen,
+    );
+    nb = must(insertLine(nb, band, 0, gen));
+    return {
+      state: initialEditorState(nb, 'edit'),
+      leftId: band.lines[0].id,
+      rightId: band.lines[1].id,
+    };
+  }
+
+  it('успешное разделение: текст в левой, правая пустая полноценная; один undo-шаг и один карман (№25, №26)', () => {
+    const { state, soloId } = soloBandState();
+    const pocket = makePocket();
+    const after = apply(state, { type: 'split-text-line', lineId: soloId }, pocket);
+    expect(after.warning).toBeNull();
+    // В полосе ровно 2 строки: левая — тот же id и весь текст, правая —
+    // пустая полноценная (свежий id, своя доля длины 0.5).
+    const band = after.notebook.lines[0] as TextBand;
+    expect(band.lines).toHaveLength(2);
+    const [left, right] = band.lines;
+    expect(left.id).toBe(soloId);
+    expect(left.text).toBe('Припев');
+    expect(left.length).toBe(0.5);
+    expect(right.text).toBe('');
+    expect(right.length).toBe(0.5);
+    // Ровно один undo-шаг (№25) и один эффект кармана (№26).
+    expect(canUndo(after.history)).toBe(true);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(after.notebook);
+  });
+
+  it('undo возвращает полосу к одной строке, redo повторяет разделение (№25, №37)', () => {
+    const { state, soloId } = soloBandState();
+    const split = apply(state, { type: 'split-text-line', lineId: soloId }, makePocket());
+    const undone = apply(split, { type: 'undo' }, makePocket());
+    // Откат — снимок до мутации: полоса-одиночка без поля длины.
+    expect(undone.notebook).toBe(state.notebook);
+    const band = undone.notebook.lines[0] as TextBand;
+    expect(band.lines).toHaveLength(1);
+    expect(band.lines[0].id).toBe(soloId);
+    expect(band.lines[0].text).toBe('Припев');
+    expect('length' in band.lines[0]).toBe(false);
+    // Redo — ровно один шаг: восстановлен тот же разделённый вид.
+    const redone = apply(undone, { type: 'redo' }, makePocket());
+    expect(redone.notebook).toBe(split.notebook);
+  });
+
+  it('все четыре отказа: предупреждение без мутации, истории и кармана', () => {
+    const { state: solo } = soloBandState();
+    const { state: three, tabA } = threeLineState();
+    const { state: pair, leftId, rightId } = pairBandState();
+    const { state: short, soloId: shortId } = soloBandState('мало', 0.4);
+    const cases: readonly {
+      readonly state: EditorState;
+      readonly lineId: string;
+      readonly code: 'line-not-found' | 'line-not-text' | 'band-full' | 'too-short-to-split';
+    }[] = [
+      { state: solo, lineId: 'tx-мёртвый', code: 'line-not-found' },
+      { state: three, lineId: tabA.id, code: 'line-not-text' },
+      { state: pair, lineId: leftId, code: 'band-full' },
+      { state: pair, lineId: rightId, code: 'band-full' },
+      { state: short, lineId: shortId, code: 'too-short-to-split' },
+    ];
+    for (const { state, lineId, code } of cases) {
+      const pocket = makePocket();
+      const result = applyIntent(state, { type: 'split-text-line', lineId }, createIdGenerator());
+      expect(result.state.warning?.code).toBe(code);
+      // Тетрадь, история и карман не тронуты (отказ не пишет историю).
+      expect(result.state.notebook).toBe(state.notebook);
+      expect(result.state.history).toBe(state.history);
+      expect(result.effects).toHaveLength(0);
+      expect(pocket.writes).toHaveLength(0);
+    }
+  });
+
+  it('отказ разделения не сжигает id (№19): продолжение тем же генератором = свежий генератор', () => {
+    const { state } = soloBandState();
+    const gen = createIdGenerator();
+    const refused = applyIntent(
+      state,
+      { type: 'split-text-line', lineId: 'tx-мёртвый' },
+      gen,
+    ).state;
+    expect(refused.warning?.code).toBe('line-not-found');
+    // Отказ не потратил ни одного id — вставка тем же генератором даёт ровно
+    // ту же нумерацию, что и свежий (детерминированная фабрика id, №19).
+    const continued = applyIntent(
+      refused,
+      { type: 'insert-text-line', position: 1, text: 'Кода' },
+      gen,
+    ).state;
+    const fresh = applyIntent(
+      refused,
+      { type: 'insert-text-line', position: 1, text: 'Кода' },
+      createIdGenerator(),
+    ).state;
+    expect(continued.notebook).toEqual(fresh.notebook);
+    expect(continued.warning).toBeNull();
+  });
+
+  it('выделение строки переживает разделение — левая жива (санитизация 5в)', () => {
+    const { state, soloId } = soloBandState();
+    const selection = { kind: 'lines', lineIds: [soloId] } as const;
+    const selected: EditorState = { ...state, selection };
+    const after = apply(selected, { type: 'split-text-line', lineId: soloId }, makePocket());
+    expect(after.selection).toEqual(selection);
+  });
+});
+
+// ─── edit-text-line: правка текста текст-строки (Т2а S8) ────────────────────
+
+describe('edit-text-line: правка текста текст-строки (Т2а S8)', () => {
+  it('меняет текст одним шагом истории: снимок до мутации, один карман (№25, №26)', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    const edited = apply(
+      f.state,
+      { type: 'edit-text-line', lineId: top.id, text: 'верх правленый' },
+      pocket,
+    );
+
+    // Текст изменён, id строки и сосед не тронуты, длина не заведена (Т2а §2).
+    const band = edited.notebook.lines[0];
+    if (band === undefined || band.kind !== 'text-band') {
+      throw new Error('тест сломан: ожидали полосу первой строкой');
+    }
+    expect(band.lines[0]).toMatchObject({ id: top.id, text: 'верх правленый' });
+    expect(band.lines[0]?.length).toBeUndefined();
+    expect(band.lines[1]?.text).toBe('низ');
+    // Один интент = один шаг истории и один эффект кармана (№26).
+    expect(edited.history.undo).toHaveLength(1);
+    expect(edited.history.undo[0]).toBe(f.state.notebook);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(edited.notebook);
+  });
+
+  it('undo возвращает прежний текст, redo возвращает правленый (№25, №37)', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const edited = apply(
+      f.state,
+      { type: 'edit-text-line', lineId: top.id, text: 'второй вариант' },
+      null,
+    );
+
+    const undone = apply(edited, { type: 'undo' }, null);
+    const bandUndone = undone.notebook.lines[0];
+    if (bandUndone === undefined || bandUndone.kind !== 'text-band') {
+      throw new Error('тест сломан: ожидали полосу после undo');
+    }
+    expect(bandUndone.lines[0]?.text).toBe('верх');
+
+    const redone = apply(undone, { type: 'redo' }, null);
+    const bandRedone = redone.notebook.lines[0];
+    if (bandRedone === undefined || bandRedone.kind !== 'text-band') {
+      throw new Error('тест сломан: ожидали полосу после redo');
+    }
+    expect(bandRedone.lines[0]?.text).toBe('второй вариант');
+  });
+
+  it('пустой после trim — отказ empty-text: тетрадь, история и карман не тронуты', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    for (const empty of ['', '   ']) {
+      const refused = apply(
+        f.state,
+        { type: 'edit-text-line', lineId: top.id, text: empty },
+        pocket,
+      );
+      expect(refused.warning?.code).toBe('empty-text');
+      expect(refused.notebook).toBe(f.state.notebook);
+      expect(refused.history).toBe(f.state.history);
+    }
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('неизменённый текст — no-op: без undo-шага и кармана (ADR-0007, решение 3)', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const pocket = makePocket();
+
+    const noop = apply(f.state, { type: 'edit-text-line', lineId: top.id, text: 'верх' }, pocket);
+
+    // «Мутации нет» сквозь весь конвейер: состояние возвращено как есть.
+    expect(noop).toBe(f.state);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('гейтинг чтения (№40): правка текста игнорируется в режиме чтения', () => {
+    const f = bandedState();
+    const top = f.bandX.lines[0];
+    if (top === undefined) {
+      throw new Error('тест сломан: полоса без пары');
+    }
+    const readState: EditorState = { ...f.state, mode: 'read' };
+    const s = apply(
+      readState,
+      { type: 'edit-text-line', lineId: top.id, text: 'не пройдёт' },
+      null,
+    );
+    expect(s).toBe(readState);
+    expect(s.warning).toBeNull();
+  });
+
+  it('правка текста колонок не регрессирует: edit-column-text тем же конвейером', () => {
+    const { state, line } = baseState();
+    const pocket = makePocket();
+    const added = apply(
+      state,
+      { type: 'add-column-text', lineId: line.id, columnId: line.columns[0].id, text: 'было' },
+      pocket,
+    );
+    const addedTexts = (added.notebook.lines[0] as TabLine).texts;
+    const textId = addedTexts.find((t) => t.columnId === line.columns[0].id)?.id;
+    if (textId === undefined) {
+      throw new Error('тест сломан: текст колонки не добавился');
+    }
+    const edited = apply(
+      added,
+      { type: 'edit-column-text', lineId: line.id, textId, text: 'стало' },
+      pocket,
+    );
+    // id текста сохранён (№27), содержимое изменено; шагов истории два —
+    // по одному на каждый интент.
+    const texts = (edited.notebook.lines[0] as TabLine).texts.filter(
+      (t) => t.columnId === line.columns[0].id,
+    );
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toMatchObject({ id: textId, text: 'стало' });
+    expect(edited.history.undo).toHaveLength(2);
+    expect(pocket.writes).toHaveLength(2);
+    // Undo возвращает прежний текст колонки.
+    const undone = apply(edited, { type: 'undo' }, null);
+    const undoneText = (undone.notebook.lines[0] as TabLine).texts.find(
+      (t) => t.columnId === line.columns[0].id,
+    );
+    expect(undoneText?.text).toBe('было');
+  });
+});
+
+// ─── merge-text-lines (Т2а S6): объединение, история, отказы ────────────────
+
+describe('merge-text-lines (Т2а S6): объединение, история, отказы', () => {
+  /** Тетрадь «пара 0.25+0.35 (0) / одиночка 0.5 (1) / одиночка 0.5 (2)» в правке. */
+  function mergeState(): {
+    state: EditorState;
+    leftId: string;
+    rightId: string;
+    topId: string;
+    bottomId: string;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const pair = createTextBand(
+      [createTextLine('Левая', gen, 0.25), createTextLine('Правая', gen, 0.35)],
+      gen,
+    );
+    const top = createTextBand([createTextLine('Верхняя', gen, 0.5)], gen);
+    const bottom = createTextBand([createTextLine('Нижняя', gen, 0.5)], gen);
+    nb = must(insertLine(nb, pair, 0, gen));
+    nb = must(insertLine(nb, top, 1, gen));
+    nb = must(insertLine(nb, bottom, 2, gen));
+    return {
+      state: initialEditorState(nb, 'edit'),
+      leftId: pair.lines[0].id,
+      rightId: pair.lines[1].id,
+      topId: top.lines[0].id,
+      bottomId: bottom.lines[0].id,
+    };
+  }
+
+  it('горизонталь: один undo-шаг и один карман (№25, №26); тексты через \\n, сумма длин', () => {
+    const { state, leftId, rightId } = mergeState();
+    const pocket = makePocket();
+    const after = apply(state, { type: 'merge-text-lines', lineIds: [leftId, rightId] }, pocket);
+    expect(after.warning).toBeNull();
+    const band = after.notebook.lines[0] as TextBand;
+    expect(band.lines).toHaveLength(1);
+    expect(band.lines[0].id).toBe(leftId);
+    expect(band.lines[0].text).toBe('Левая\nПравая');
+    expect(band.lines[0].length).toBe(0.6);
+    // Ровно один undo-шаг (№25) и один эффект кармана (№26).
+    expect(canUndo(after.history)).toBe(true);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(after.notebook);
+  });
+
+  it('вертикаль: одиночки сливаются на месте верхней; undo/redo симметричны (№25, №37)', () => {
+    const { state, topId, bottomId } = mergeState();
+    const merged = apply(
+      state,
+      { type: 'merge-text-lines', lineIds: [bottomId, topId] }, // порядок списка не важен
+      makePocket(),
+    );
+    expect(merged.warning).toBeNull();
+    expect(merged.notebook.lines).toHaveLength(2);
+    const band = merged.notebook.lines[1] as TextBand;
+    expect(band.lines[0].id).toBe(topId);
+    expect(band.lines[0].text).toBe('Верхняя\nНижняя');
+    expect(band.lines[0].length).toBe(0.5); // общая доля набора (критерий 3б)
+    // Откат — снимок до мутации; redo — ровно тот же объединённый вид (№37).
+    const undone = apply(merged, { type: 'undo' }, makePocket());
+    expect(undone.notebook).toBe(state.notebook);
+    const redone = apply(undone, { type: 'redo' }, makePocket());
+    expect(redone.notebook).toBe(merged.notebook);
+  });
+
+  it('отказы: предупреждение по конкретному критерию без мутации, истории и кармана', () => {
+    const f = mergeState();
+    const three = threeLineState();
+    const cases: readonly {
+      readonly state: EditorState;
+      readonly lineIds: readonly string[];
+      readonly code: ModelErrorCode;
+    }[] = [
+      { state: f.state, lineIds: [], code: 'lines-not-mergeable' }, // пустой список
+      { state: f.state, lineIds: [f.leftId], code: 'lines-not-mergeable' }, // одна строка
+      { state: f.state, lineIds: [f.leftId, f.leftId], code: 'lines-not-mergeable' }, // дубли
+      { state: f.state, lineIds: [f.leftId, 'tx-мёртвый'], code: 'lines-not-mergeable' }, // неизвестный
+      {
+        state: f.state,
+        lineIds: [f.leftId, f.topId], // подряд, колонка одна, доли 0.25 ≠ 0.5
+        code: 'merge-length-mismatch',
+      },
+      {
+        state: f.state,
+        lineIds: [f.leftId, f.rightId, f.topId], // угол: колонки 0, 0.25, 0
+        code: 'merge-not-aligned',
+      },
+      {
+        state: three.state,
+        lineIds: [three.tabA.id, three.text.lines[0].id], // таб-строка в списке
+        code: 'line-not-text',
+      },
+    ];
+    for (const { state, lineIds, code } of cases) {
+      const pocket = makePocket();
+      const result = applyIntent(state, { type: 'merge-text-lines', lineIds }, createIdGenerator());
+      expect(result.state.warning?.code).toBe(code);
+      // Тетрадь, история и карман не тронуты (отказ не пишет историю).
+      expect(result.state.notebook).toBe(state.notebook);
+      expect(result.state.history).toBe(state.history);
+      expect(result.effects).toHaveLength(0);
+      expect(pocket.writes).toHaveLength(0);
+    }
+  });
+
+  it('выделение переживает объединение: выжившая левая остаётся в наборе (санитизация 5в)', () => {
+    const { state, leftId, rightId } = mergeState();
+    const selection = { kind: 'lines', lineIds: [leftId, rightId] } as const;
+    const selected: EditorState = { ...state, selection };
+    const after = apply(selected, { type: 'merge-text-lines', lineIds: [leftId, rightId] }, null);
+    // Правая строка исчезла — набор санитизируется поточечно, левая жива.
+    expect(after.selection).toEqual({ kind: 'lines', lineIds: [leftId] });
+  });
+});
+
+// ─── resize-text-line (Т2а S7): изменение длины текст-строки ────────────────
+
+describe('resize-text-line (Т2а S7): размер, история, отказы', () => {
+  /** Полоса «лево 0.4» + «право 0.6» в режиме правки. */
+  function pairBandState(): {
+    state: EditorState;
+    leftId: string;
+    rightId: string;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const band = createTextBand(
+      [createTextLine('Левая', gen, 0.4), createTextLine('Правая', gen, 0.6)],
+      gen,
+    );
+    nb = must(insertLine(nb, band, 0, gen));
+    return {
+      state: initialEditorState(nb, 'edit'),
+      leftId: band.lines[0].id,
+      rightId: band.lines[1].id,
+    };
+  }
+
+  /** Одиночная текст-строка 0.5 в режиме правки. */
+  function soloBandState(): { state: EditorState; soloId: string } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const band = createTextBand([createTextLine('Соло', gen, 0.5)], gen);
+    nb = must(insertLine(nb, band, 0, gen));
+    return { state: initialEditorState(nb, 'edit'), soloId: band.lines[0].id };
+  }
+
+  it('commit драга: длина меняется одним шагом — один undo и один карман (№25, №26)', () => {
+    const { state, leftId } = pairBandState();
+    const pocket = makePocket();
+    const after = apply(state, { type: 'resize-text-line', lineId: leftId, length: 0.3 }, pocket);
+    expect(after.warning).toBeNull();
+    const band = after.notebook.lines[0] as TextBand;
+    expect(band.lines[0].length).toBe(0.3);
+    // Сосед (A4): правая скользит рендером, в модели — та же доля.
+    expect(band.lines[1].length).toBe(0.6);
+    // Ровно один undo-шаг (№25) и один эффект кармана (№26).
+    expect(canUndo(after.history)).toBe(true);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(after.notebook);
+  });
+
+  it('undo возвращает исходную тетрадь, redo повторяет размер (№25, №37)', () => {
+    const { state, leftId } = pairBandState();
+    const pocket = makePocket();
+    const resized = apply(state, { type: 'resize-text-line', lineId: leftId, length: 0.3 }, pocket);
+    const undone = apply(resized, { type: 'undo' }, makePocket());
+    expect(undone.notebook).toBe(state.notebook);
+    const redone = apply(undone, { type: 'redo' }, makePocket());
+    expect(redone.notebook).toBe(resized.notebook);
+    expect((redone.notebook.lines[0] as TextBand).lines[0].length).toBe(0.3);
+  });
+
+  it('no-op: длина без изменений — ни истории, ни кармана, состояние как было (ADR-0007)', () => {
+    const { state, soloId } = soloBandState();
+    const pocket = makePocket();
+    const after = apply(state, { type: 'resize-text-line', lineId: soloId, length: 0.5 }, pocket);
+    expect(after).toBe(state); // конвейер вернул состояние как есть
+    expect(pocket.writes).toHaveLength(0);
+    expect(canUndo(after.history)).toBe(false);
+    // И эквивалент «нет поля = 1»: строка 0.5 → 1 — реальная мутация.
+    const grown = apply(
+      state,
+      { type: 'resize-text-line', lineId: soloId, length: 1 },
+      makePocket(),
+    );
+    expect(grown).not.toBe(state);
+    expect((grown.notebook.lines[0] as TextBand).lines[0].length).toBeUndefined();
+  });
+
+  it('отказы: предупреждение без мутации, истории и кармана', () => {
+    const { state: solo, soloId } = soloBandState();
+    const { state: pair, leftId, rightId } = pairBandState();
+    const gen = createIdGenerator();
+    let nb = createNotebook('Тестовая', gen);
+    const tab = createTabLine(2, gen);
+    nb = must(insertLine(nb, tab, 0, gen));
+    const withTab = initialEditorState(nb, 'edit');
+    const cases: readonly {
+      readonly state: EditorState;
+      readonly intent: EditorIntent;
+      readonly code: 'line-not-found' | 'line-not-text' | 'invalid-length';
+    }[] = [
+      {
+        state: solo,
+        intent: { type: 'resize-text-line', lineId: 'tx-мёртвый', length: 0.5 },
+        code: 'line-not-found',
+      },
+      {
+        state: withTab,
+        intent: { type: 'resize-text-line', lineId: tab.id, length: 0.5 },
+        code: 'line-not-text',
+      },
+      {
+        state: solo,
+        intent: { type: 'resize-text-line', lineId: soloId, length: 0.2 },
+        code: 'invalid-length', // ниже минимума A8
+      },
+      {
+        state: solo,
+        intent: { type: 'resize-text-line', lineId: soloId, length: 1.5 },
+        code: 'invalid-length', // за краем документа
+      },
+      {
+        state: pair,
+        intent: { type: 'resize-text-line', lineId: leftId, length: 0.5 },
+        code: 'invalid-length', // 0.5 + 0.6 соседа > 1 (кламп соседа, A4)
+      },
+      {
+        state: pair,
+        intent: { type: 'resize-text-line', lineId: rightId, length: Number.NaN },
+        code: 'invalid-length',
+      },
+    ];
+    for (const { state, intent, code } of cases) {
+      const pocket = makePocket();
+      const result = applyIntent(state, intent, createIdGenerator());
+      expect(result.state.warning?.code).toBe(code);
+      expect(result.state.notebook).toBe(state.notebook);
+      expect(result.state.history).toBe(state.history);
+      expect(result.effects).toHaveLength(0);
+      expect(pocket.writes).toHaveLength(0);
+    }
+  });
+
+  it('гейтинг чтения (№40): интент размера игнорируется без предупреждения', () => {
+    const { state, soloId } = soloBandState();
+    const read: EditorState = { ...state, mode: 'read' };
+    const result = applyIntent(
+      read,
+      { type: 'resize-text-line', lineId: soloId, length: 0.8 },
+      createIdGenerator(),
+    );
+    expect(result.state).toBe(read);
+    expect(result.effects).toHaveLength(0);
+    expect(result.state.warning).toBeNull();
+  });
+
+  it('выделение строки переживает изменение размера (санитизация 5в)', () => {
+    const { state, leftId } = pairBandState();
+    const selection = { kind: 'lines', lineIds: [leftId] } as const;
+    const selected: EditorState = { ...state, selection };
+    const after = apply(
+      selected,
+      { type: 'resize-text-line', lineId: leftId, length: 0.3 },
+      makePocket(),
+    );
+    expect(after.selection).toEqual(selection);
+  });
+
+  it('граница клампов соседа включена: ровно 1 на пару — успех (A4, §2)', () => {
+    const { state, leftId } = pairBandState(); // 0.4 + 0.6 = 1
+    const pocket = makePocket();
+    const after = apply(state, { type: 'resize-text-line', lineId: leftId, length: 0.4 }, pocket);
+    expect(after.warning).toBeNull();
+    expect(after).toBe(state); // 0.4 = текущая — no-op, та же ссылка
   });
 });

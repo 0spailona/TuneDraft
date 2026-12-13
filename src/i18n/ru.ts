@@ -24,6 +24,24 @@ export const ru = {
   'menu.column.addText': 'Добавить текст',
   'menu.column.editText': 'Править текст',
   'menu.column.removeBarline': 'Убрать черту',
+  // Меню строки-контейнера (Т2а, этап 7, шаг S1): лонг-тап (≥300 мс) без
+  // движения в пунктирной рамке открывает карточку меню; клики пунктов —
+  // no-op (шаг S1), закрытие — тап вне карточки. Заголовок — по контексту:
+  // текст-строка — «Строка», таб-система — «Система»; состав пунктов тоже по
+  // контексту (Т2а): одиночная текст-строка — «Разделить строку»/
+  // «Редактировать текст»/«Выделить»/«Удалить строку», таб-система —
+  // «Выделить»/«Удалить строку». Мульти-выделение строк приходит шагом S2
+  // (выделение строк) — «Объединить строки»/«Удалить строки» + счётчик N
+  // дописывается на стороне экрана.
+  'menu.line.title': 'Строка',
+  'menu.line.titleSystem': 'Система',
+  'menu.line.titleSelected': 'Выделено строк',
+  'menu.line.split': 'Разделить строку',
+  'menu.line.editText': 'Редактировать текст',
+  'menu.line.select': 'Выделить',
+  'menu.line.delete': 'Удалить строку',
+  'menu.line.merge': 'Объединить строки',
+  'menu.line.deleteSelected': 'Удалить строки',
   // Панель ладов (№21): сетка 0–24 + кнопки черты и удаления ноты.
   'panel.fret.deleteNote': 'Удалить ноту',
   'panel.fret.barline': 'Тактовая черта',
@@ -53,9 +71,18 @@ export const ru = {
   'warning.barline-column-not-empty': 'В колонке с нотами черту ставить нельзя',
   'warning.column-text-limit': 'Максимум 3 текста на колонку',
   'warning.column-text-too-long': 'Текст колонки длиннее 12 символов',
+  'warning.empty-text': 'Текст не может быть пустым',
   'warning.position-out-of-range': 'Недопустимая позиция строки',
   'warning.invalid-notebook': 'Недопустимая тетрадь',
   'warning.line-id-duplicate': 'Такая строка уже есть в ленте',
+  'warning.line-not-text': 'Строка — не текст-строка',
+  'warning.band-full': 'В полосе уже две строки',
+  'warning.too-short-to-split': 'Строка слишком короткая для разделения',
+  'warning.lines-not-mergeable': 'Эти строки нельзя объединить',
+  'warning.merge-not-adjacent': 'Объединять можно только соседние строки',
+  'warning.merge-not-aligned': 'Строки должны быть на одной горизонтали или вертикали',
+  'warning.merge-length-mismatch': 'По вертикали объединяются строки одной длины',
+  'warning.invalid-length': 'Недопустимая длина строки',
 } as const;
 
 export type Dictionary = typeof ru;
