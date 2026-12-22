@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 872" width="1120" height="872"><g transform="translate(0,0)">
+    <rect x="0" y="0" width="1120" height="872.48" fill="#FAF7F0"/>
+    <g transform="scale(1.4)">
+      <text x="14" y="21" font-family="monospace" font-size="14" font-weight="bold" fill="#B23A2E">БЫЛО — minGapPx 3: зазор 3px</text>
+      <text x="610" y="21" font-family="monospace" font-size="12" fill="#666666">высота документа 489.2px</text>
+      <g transform="translate(0,34)"><rect x="68.19999999999999" y="32" width="663.6" height="60" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="301.3" y="57" font-family="monospace" font-size="13" fill="#222222" text-anchor="start">Разминка: 1-я позиция</text>
+<rect x="68.19999999999999" y="95" width="663.6" height="93.6" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<line x1="95.79999999999998" y1="113" x2="719.8" y2="113" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="132.2" x2="719.8" y2="132.2" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="151.4" x2="719.8" y2="151.4" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="170.6" x2="719.8" y2="170.6" stroke="#222222" stroke-width="1"/>
+<text x="89.79999999999998" y="124" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">G</text>
+<text x="89.79999999999998" y="143.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">D</text>
+<text x="89.79999999999998" y="162.4" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">A</text>
+<text x="89.79999999999998" y="181.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">E</text>
+<text x="119.79999999999998" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">5</text>
+<text x="158.2" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">3</text>
+<text x="196.6" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">0</text>
+<text x="235" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">5</text>
+<text x="273.4" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">3</text>
+<text x="311.8" y="113" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">0</text>
+<rect x="68.19999999999999" y="191.6" width="663.6" height="93.6" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<line x1="95.79999999999998" y1="209.6" x2="719.8" y2="209.6" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="228.79999999999998" x2="719.8" y2="228.79999999999998" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="248" x2="719.8" y2="248" stroke="#222222" stroke-width="1"/>
+<line x1="95.79999999999998" y1="267.2" x2="719.8" y2="267.2" stroke="#222222" stroke-width="1"/>
+<text x="89.79999999999998" y="220.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">G</text>
+<text x="89.79999999999998" y="239.79999999999998" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">D</text>
+<text x="89.79999999999998" y="259" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">A</text>
+<text x="89.79999999999998" y="278.2" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">E</text>
+<text x="119.79999999999998" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">7</text>
+<text x="158.2" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">5</text>
+<text x="196.6" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">3</text>
+<text x="235" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">7</text>
+<text x="273.4" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">5</text>
+<text x="311.8" y="209.6" font-family="monospace" font-size="11" fill="#222222" text-anchor="middle" dominant-baseline="central">3</text>
+<rect x="68.19999999999999" y="288.2" width="663.6" height="60" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="282.5" y="313.2" font-family="monospace" font-size="13" fill="#222222" text-anchor="start">Переход на A: держим ритм</text>
+<rect x="68.19999999999999" y="351.2" width="663.6" height="60" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="324.8" y="376.2" font-family="monospace" font-size="13" fill="#222222" text-anchor="start">Проверь звучание</text>
+<rect x="68.19999999999999" y="414.2" width="663.6" height="60" fill="none" stroke="#999999" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="282.5" y="439.2" font-family="monospace" font-size="13" fill="#222222" text-anchor="start">Сустейн на последней ноте</text>
+<line x1="38.19999999999999" y1="285.2" x2="38.19999999999999" y2="288.2" stroke="#B23A2E" stroke-width="1.6"/>
+<line x1="33.19999999999999" y1="285.2" x2="43.19999999999999" y2="285.2" stroke="#B23A2E" stroke-width="1.6"/>
+<line x1="33.19999999999999" y1="288.2" x2="43.19999999999999" y2="288.2" stroke="#B23A2E" stroke-width="1.6"/>
+<rect x="4" y="277.7" width="58" height="18" fill="#FAF7F0" stroke="#B23A2E" stroke-width="0.8"/>
+<text x="8" y="290.7" font-family="monospace" font-size="12" fill="#B23A2E">зазор 3px</text>
+<text x="4" y="312.7" font-family="monospace" font-size="11" fill="#B23A2E">зона 2·12+3=27px</text></g>
+      <text x="14" y="541.2" font-family="monospace" font-size="11" fill="#666666">b1 → t1: зазор 3px</text><text x="14" y="555.2" font-family="monospace" font-size="11" fill="#666666">t1 → t2: зазор 3px</text><text x="14" y="569.2" font-family="monospace" font-size="11" fill="#B23A2E">t2 → b2: зазор 3px  ← выноска</text><text x="14" y="583.2" font-family="monospace" font-size="11" fill="#666666">b2 → b3: зазор 3px</text><text x="14" y="597.2" font-family="monospace" font-size="11" fill="#666666">b3 → b4: зазор 3px</text>
+    </g>
+  </g></svg>

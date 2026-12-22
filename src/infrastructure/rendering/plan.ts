@@ -1327,7 +1327,8 @@ export function buildNotebookDrawPlan(
   // Чтобы паддинг padPx держался СО ВСЕХ СТОРОН при зазоре minGapPx между
   // рамками соседних строк, зона между контентами соседних единиц должна
   // быть ≥ 2·padPx + minGapPx; нижняя краевая зона документа — ≥ 2·padPx
-  // (краевой паддинг = половина зоны; верхнее поле documentTopPaddingPx
+  // (краевая зона = паддинг рамки + хвост «СОЗДАТЬ» ≥ minGapPx — тот же
+  // бюджет, что у межстрочных зон, З1/Т4; верхнее поле documentTopPaddingPx
   // уже даёт полный паддинг первой строке). Дефицит зон компенсируется
   // сдвигом строк ВНИЗ: строки раздвигаются, высота документа растёт,
   // высоты строк и их внутренняя арифметика не меняются. Сдвиг — часть
@@ -1348,7 +1349,9 @@ export function buildNotebookDrawPlan(
   const baseBottomZonePx =
     lastUnit === undefined ? 0 : baseDocumentHeightPx - lastUnit.contentBottomPx;
   const bottomGrowthPx =
-    lastUnit === undefined ? 0 : Math.max(0, 2 * rowFramePadPx - baseBottomZonePx);
+    lastUnit === undefined
+      ? 0
+      : Math.max(0, 2 * rowFramePadPx + rowFrameMinGapPx - baseBottomZonePx);
   const documentHeightPx = baseDocumentHeightPx + shiftAccumPx + bottomGrowthPx;
 
   // Вертикали рамок (на сдвинутой геометрии): интерьерная сторона забирает

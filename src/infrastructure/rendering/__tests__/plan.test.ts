@@ -2230,7 +2230,8 @@ describe('delete-lines: партиция rowOffsetsPx непрерывна (№2
 describe('computeDrawWindow: перевод прокрутки в окно (№28)', () => {
   /**
    * План ленты из одних текст-строк. После ревизии Т1 №2 межстрочные зоны
-   * доращиваются до 2·padPx + minGapPx (27 px), поэтому фиксированный шаг
+   * доращиваются до 2·padPx + minGapPx (44 px при minGapPx 20 — З1/Т4;
+   * было 27 px при 3px), поэтому фиксированный шаг
    * «60 px на строку» больше не служит пином — ожидаемые окна выводятся из
    * САМОЙ таблицы rowOffsetsPx (той же, что читает computeDrawWindow).
    * Ревизия «рамка-якорь» (§11.3) сменила СМЫСЛ границ таблицы (верх
@@ -2439,12 +2440,13 @@ describe('скролл-окно поверх полного документа: 
     return { plan };
   }
 
-  it('фикстура ~55 строк: под лимитом текстуры — без предупреждения, окно верхнего прокрута без blank-out', () => {
-    const { plan } = buildLongPlan(55);
-    // 55 строк · 60 px + 32 отступ + доращивание межстрочных зон (ревизия
-    // Т1 №2) — высота больше базовой суммы, но при плотности 2.0 остаётся
-    // под лимитом 8192 физ. px.
-    const baseHeightPx = 55 * TEXT_LINE_HEIGHT_PX + theme.documentTopPaddingPx;
+  it('фикстура ~48 строк: под лимитом текстуры — без предупреждения, окно верхнего прокрута без blank-out', () => {
+    const { plan } = buildLongPlan(48);
+    // 48 строк · 60 px + 32 отступ + доращивание межстрочных зон (ревизия
+    // Т1 №2; З1/Т4: зазор minGapPx = 20px, стык +20px вместо +3px — осознанный
+    // лимит этапа 6 сдвинулся с ~55 до ~48 строк) — высота больше базовой
+    // суммы, но при плотности 2.0 остаётся под лимитом 8192 физ. px.
+    const baseHeightPx = 48 * TEXT_LINE_HEIGHT_PX + theme.documentTopPaddingPx;
     expect(plan.heightPx).toBeGreaterThan(baseHeightPx);
     expect(plan.heightPx).toBe(plan.rowOffsetsPx[plan.rowOffsetsPx.length - 1]);
     expect(plan.heightPx * 2).toBeLessThanOrEqual(MAX_CANVAS_TEXTURE_HEIGHT_PX);
@@ -3108,6 +3110,71 @@ describe('ПИН-ПАРИТЕТ «верх ячейки = верх рамки» 
     }
   });
 
+  it('З1/Т4: видимый зазор между рамками соседних строк = minGapPx = 20px; все стыки ≥ minGapPx (все фикстуры)', () => {
+    // Пин решения автора (сводный план шага 6 §2, 2026-12-13): зазор 20px,
+    // механизм — поднятие константы темы без нового параметра.
+    expect(FRAME_MIN_GAP_PX).toBe(20);
+
+    // Синтетическая лента со всеми четырьмя типами стыков: точное равенство —
+    // зоны доращиваются до 2·padPx + minGapPx, интерьерные паддинги рамок
+    // = padPx ровно, видимый зазор = minGapPx (plan.ts, ревизия Т1 №2).
+    const gen = createIdGenerator();
+    let nb = must(insertLine(emptyNotebookFixture(), createTextLine('Разминка', gen), 0, gen));
+    nb = must(insertLine(nb, createTabLine(6, gen), 1, gen));
+    nb = must(insertLine(nb, createTabLine(6, gen), 2, gen));
+    nb = must(insertLine(nb, createTextLine('Переход на A', gen), 3, gen));
+    nb = must(
+      insertLine(
+        nb,
+        createTextBand(
+          [createTextLine('Проверь звучание', gen), createTextLine('Сустейн', gen)],
+          gen,
+        ),
+        4,
+        gen,
+      ),
+    );
+    const plan = planOf(nb);
+    const seamGaps: number[] = [];
+    for (let i = 0; i + 1 < plan.rowLineIds.length; i += 1) {
+      const upper = lowestFrameOf(plan, plan.rowLineIds[i] as EntityId);
+      const lower = anchorFrameOf(plan, plan.rowLineIds[i + 1] as EntityId);
+      seamGaps.push(lower.yPx - (upper.yPx + upper.heightPx));
+    }
+    expect(seamGaps).toHaveLength(4);
+    for (const gap of seamGaps) {
+      expect(gap).toBe(FRAME_MIN_GAP_PX);
+    }
+    // Типы стыков действительно все четыре (kind ручек рядов; полоса — text).
+    const kindOf = (lineId: EntityId) =>
+      plan.rowHandles.find((handle) => handle.lineId === lineId)?.kind ?? 'text';
+    const pairs = new Set(
+      plan.rowLineIds
+        .slice(0, -1)
+        .map(
+          (lineId, i) =>
+            `${kindOf(lineId as EntityId)}→${kindOf(plan.rowLineIds[i + 1] as EntityId)}`,
+        ),
+    );
+    expect([...pairs].sort()).toEqual(['tab→tab', 'tab→text', 'text→tab', 'text→text']);
+
+    // Универсальность: на всех фикстурах файла любой стык ≥ minGapPx —
+    // доращенные зоны дают ровно minGapPx, естественные широкие — больше.
+    for (const { name, notebook } of buildParityFixtures()) {
+      const planP = planOf(notebook);
+      for (let i = 0; i + 1 < planP.rowLineIds.length; i += 1) {
+        const upper = lowestFrameOf(planP, planP.rowLineIds[i] as EntityId);
+        const lower = anchorFrameOf(planP, planP.rowLineIds[i + 1] as EntityId);
+        const gap = lower.yPx - (upper.yPx + upper.heightPx);
+        if (gap < FRAME_MIN_GAP_PX) {
+          throw new Error(
+            `фикстура «${name}»: стык ${i} зазор ${gap}px < minGapPx ${FRAME_MIN_GAP_PX}px`,
+          );
+        }
+      }
+    }
+  });
+
   it('высота документа не изменилась (пин): heightPx = закрывающая граница таблицы на всех фикстурах', () => {
     for (const { notebook } of buildParityFixtures()) {
       const plan = planOf(notebook);
@@ -3420,7 +3487,9 @@ describe('рамки полос строк (rowBandFrame, ТЗ этапа 7 Т1)
       }
     }
     // (2) Доращивание зон: дефицит до 2·padPx + minGapPx накапливается вниз;
-    // нижняя краевая зона документа — до 2·padPx.
+    // нижняя краевая зона документа — до 2·padPx + minGapPx (З1/Т4: хвост
+    // «СОЗДАТЬ» под последней рамкой ≥ minGapPx, тот же бюджет, что у
+    // межстрочных зон).
     const targetZonePx = 2 * pad + minGap;
     const shifts: number[] = [];
     let shiftAcc = 0;
@@ -3432,7 +3501,7 @@ describe('рамки полос строк (rowBandFrame, ТЗ этапа 7 Т1)
     });
     const lastUnit = units[units.length - 1];
     const baseBottomZonePx = unitCursorPx - lastUnit.bottom;
-    const docHeightPx = unitCursorPx + shiftAcc + Math.max(0, 2 * pad - baseBottomZonePx);
+    const docHeightPx = unitCursorPx + shiftAcc + Math.max(0, 2 * pad + minGap - baseBottomZonePx);
     // Высота документа не изменилась (пин, ТЗ этапа 7 §11.3): единственный
     // источник heightPx — формула «базовая сумма слотов + доращивание зон»;
     // ревизия «рамка-якорь» двигает только ГРАНИЦЫ ячеек (rowOffsetsPx),
