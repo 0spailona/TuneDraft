@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1010" viewBox="0 0 1500 1010">
+  <!-- Т2А · Меню строки-контейнера. Дизайн-превью (предложение). Цвета — uiTheme (components/editor/theme.ts). -->
+  <defs>
+    <style>
+      .sans { font-family: 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'DejaVu Sans Mono', monospace; }
+      .cap  { font-size: 13px; fill: #666666; }
+      .ttl  { font-size: 15px; font-weight: bold; fill: #222222; }
+      .btn  { font-size: 14px; fill: #222222; }
+      .btnd { font-size: 14px; fill: #2E86C1; }
+      .mttl { font-size: 12px; fill: #999999; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="1010" fill="#FFFFFF"/>
+
+  <text class="sans ttl" x="30" y="42" font-size="22">Т2А · Меню строки-контейнера — дизайн-превью (предложение)</text>
+  <text class="sans cap" x="30" y="68">Лонг-тап ≥300 мс без движения в пунктирной рамке открывает меню; лонг-тап с движением — резерв захвата (Т2). Цвета — uiTheme приложения.</text>
+
+  <!-- ─────────────── Панель A: одиночная текст-строка ─────────────── -->
+  <g transform="translate(20,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">1. Одиночная текст-строка</text>
+
+    <!-- скрим модальности -->
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- рамка строки -->
+    <rect x="35" y="120" width="280" height="58" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="50" y="156" font-size="15" fill="#222222">Припев: C G Am F</text>
+
+    <!-- точка лонг-тапа -->
+    <circle cx="240" cy="150" r="6" fill="#2E86C1"/>
+    <circle cx="240" cy="150" r="12" fill="none" stroke="#2E86C1" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <text class="sans" x="252" y="118" font-size="12" fill="#2E86C1">лонг-тап 300 мс</text>
+
+    <!-- меню-карточка: якорь на рамке, выступает вниз поверх соседних строк -->
+    <g transform="translate(60,200)">
+      <rect x="4" y="4" width="200" height="222" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="222" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Строка</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Разделить строку</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="100" text-anchor="middle">Редактировать текст</text>
+      <rect x="12" y="120" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="142" text-anchor="middle">Выделить</text>
+      <rect x="12" y="162" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="184" text-anchor="middle">Удалить строку</text>
+    </g>
+
+    <text class="sans cap" x="16" y="782">Карточка-якорь на рамке; не влезает —</text>
+    <text class="sans cap" x="16" y="802">выступает поверх, скрим 10%.</text>
+  </g>
+
+  <!-- ─────────────── Панель B: пара после разделения ─────────────── -->
+  <g transform="translate(390,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">2. После «Разделить»: ½ + ½</text>
+
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- левая половина: весь текст -->
+    <rect x="35" y="120" width="132" height="76" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="44" y="150" font-size="13" fill="#222222">Припев:</text>
+    <text class="sans" x="44" y="172" font-size="13" fill="#222222">C G Am F</text>
+
+    <!-- правая половина: пустая -->
+    <rect x="175" y="120" width="140" height="76" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="245" y="162" font-size="12" fill="#999999" text-anchor="middle" font-style="italic">пустая</text>
+
+    <!-- меню на узкой рамке: clamp по правому краю документа -->
+    <g transform="translate(110,250)">
+      <rect x="4" y="4" width="200" height="222" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="222" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Строка</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Разделить строку</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="100" text-anchor="middle">Редактировать текст</text>
+      <rect x="12" y="120" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="142" text-anchor="middle">Выделить</text>
+      <rect x="12" y="162" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="184" text-anchor="middle">Удалить строку</text>
+    </g>
+
+    <text class="sans cap" x="16" y="560">Весь текст — в левой; правая пустая</text>
+    <text class="sans cap" x="16" y="580">и полноценная. Меню шире узкой рамки —</text>
+    <text class="sans cap" x="16" y="600">clamp по краю документа.</text>
+    <text class="sans cap" x="16" y="782">В одной полосе не больше 2 строк;</text>
+    <text class="sans cap" x="16" y="802">с таб-строкой полоса не смешивается.</text>
+  </g>
+
+  <!-- ─────────────── Панель C: мульти-выделение ─────────────── -->
+  <g transform="translate(760,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">3. Выделено несколько строк</text>
+
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- две выделенные строки -->
+    <rect x="35" y="90" width="280" height="58" fill="rgba(46,134,193,0.08)" stroke="#2E86C1" stroke-width="2" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="50" y="126" font-size="15" fill="#222222">Куплет</text>
+
+    <rect x="35" y="170" width="280" height="58" fill="rgba(46,134,193,0.08)" stroke="#2E86C1" stroke-width="2" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="50" y="206" font-size="15" fill="#222222">Припев</text>
+
+    <circle cx="300" cy="120" r="6" fill="#2E86C1"/>
+    <text class="sans" x="256" y="88" font-size="12" fill="#2E86C1">лонг-тап</text>
+
+    <!-- меню с массовыми пунктами -->
+    <g transform="translate(60,290)">
+      <rect x="4" y="4" width="200" height="124" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="124" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Выделено: 2 строки</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Объединить строки</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="100" text-anchor="middle">Удалить строки (2)</text>
+    </g>
+
+    <text class="sans cap" x="16" y="500">Лонг-тап — сразу меню (любой лонг-тап,</text>
+    <text class="sans cap" x="16" y="520">правка 2026-12-05). Накопление — только</text>
+    <text class="sans cap" x="16" y="540">«Выделить» в меню: выделяет текущую</text>
+    <text class="sans cap" x="16" y="560">строку и закрывает меню.</text>
+    <text class="sans cap" x="16" y="762">«Объединить» — для соседних текст-строк:</text>
+    <text class="sans cap" x="16" y="782">пара в полосе или 2+ подряд.</text>
+    <text class="sans cap" x="16" y="802">Снятие выделения — тап по пустому месту.</text>
+  </g>
+
+  <!-- ─────────────── Панель D: таб-система ─────────────── -->
+  <g transform="translate(1130,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">4. Таб-система: выделить + удалить</text>
+
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- рамка таб-системы -->
+    <rect x="35" y="110" width="280" height="104" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+
+    <!-- 4 струны -->
+    <g stroke="#222222" stroke-width="1">
+      <line x1="55" y1="132" x2="300" y2="132"/>
+      <line x1="55" y1="154" x2="300" y2="154"/>
+      <line x1="55" y1="176" x2="300" y2="176"/>
+      <line x1="55" y1="198" x2="300" y2="198"/>
+    </g>
+    <!-- строй -->
+    <g class="mono" font-size="10" fill="#999999">
+      <text x="36" y="136">E1</text>
+      <text x="36" y="158">A1</text>
+      <text x="36" y="180">D2</text>
+      <text x="36" y="202">G2</text>
+    </g>
+    <!-- ноты -->
+    <g class="mono" font-size="12" fill="#222222">
+      <text x="90" y="159">0</text><text x="130" y="159">3</text><text x="170" y="159">5</text><text x="210" y="159">0</text>
+      <text x="90" y="181">3</text><text x="130" y="181">5</text><text x="170" y="181">0</text><text x="210" y="181">3</text>
+      <text x="90" y="203">5</text><text x="130" y="203">5</text><text x="170" y="203">7</text><text x="210" y="203">7</text>
+    </g>
+
+    <circle cx="240" cy="190" r="6" fill="#2E86C1"/>
+    <text class="sans" x="252" y="158" font-size="12" fill="#2E86C1">лонг-тап</text>
+
+    <!-- меню: выделить + удалить -->
+    <g transform="translate(60,270)">
+      <rect x="4" y="4" width="200" height="124" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="124" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Система</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Выделить</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="100" text-anchor="middle">Удалить строку</text>
+    </g>
+
+    <text class="sans cap" x="16" y="420">Разделить / объединить / размер — только</text>
+    <text class="sans cap" x="16" y="440">у текст-строк; таб-строки не делятся.</text>
+    <text class="sans cap" x="16" y="782">Лонг-тап с движением меню НЕ открывает —</text>
+    <text class="sans cap" x="16" y="802">резерв захвата контейнера (план Т2).</text>
+  </g>
+
+  <!-- ─────────────── Легенда ─────────────── -->
+  <g transform="translate(30,930)">
+    <rect x="0" y="0" width="130" height="18" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="6"/>
+    <text class="sans cap" x="140" y="14">рамка контейнера (пунктир, №32)</text>
+    <rect x="380" y="0" width="130" height="18" fill="rgba(46,134,193,0.08)" stroke="#2E86C1" stroke-width="2" stroke-dasharray="7 5" rx="6"/>
+    <text class="sans cap" x="520" y="14">выделенная строка (accent)</text>
+    <rect x="730" y="0" width="120" height="18" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+    <text class="sans cap" x="860" y="14">destructive-кнопка (как ColumnMenu)</text>
+    <rect x="1180" y="0" width="120" height="18" rx="12" fill="#FFFFFF" stroke="#999999"/>
+    <text class="sans cap" x="1310" y="14">карточка меню</text>
+  </g>
+</svg>

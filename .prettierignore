@@ -5,3 +5,4 @@ package-lock.json
 docs/
 *.md
 android/
+design-preview/**/gen/

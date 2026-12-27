@@ -23,7 +23,7 @@ import {
 import { ROW_SPACING_CHARS, TEXT_ROW_SPACING_CHARS } from '../config';
 import { systemCapacity } from '../measure';
 import { validateNotebook } from '../../tabulature/model';
-import type { LaidOutSystem, NotebookLayout, RibbonLayoutEntry, TabLineLayout } from '../types';
+import type { LaidOutSystem, NotebookLayout, TabLineLayout, TextBandLayout } from '../types';
 import type { Notebook, TabLine } from '../../tabulature/types';
 
 /** Цели ширины из арифметики фикстур: одна система / группировка / по такту. */
@@ -34,9 +34,9 @@ const NARROW_W = 28;
 const tabEntries = (layout: NotebookLayout): readonly TabLineLayout[] =>
   layout.ribbon.filter((entry): entry is TabLineLayout & { kind: 'tab' } => entry.kind === 'tab');
 
-const textEntries = (layout: NotebookLayout): readonly (RibbonLayoutEntry & { kind: 'text' })[] =>
+const bandEntries = (layout: NotebookLayout): readonly (TextBandLayout & { kind: 'text-band' })[] =>
   layout.ribbon.filter(
-    (entry): entry is RibbonLayoutEntry & { kind: 'text' } => entry.kind === 'text',
+    (entry): entry is TextBandLayout & { kind: 'text-band' } => entry.kind === 'text-band',
   );
 
 /** Единственная таб-строка фикстуры (тест-навигация; в фикстурах она есть). */
@@ -93,22 +93,25 @@ describe('(b) широкая цель: каждая таб-строка — од
     expect(tabEntries(layout)).toHaveLength(2);
   });
 
-  it('порядок ленты сохранён, текст-строки — pass-through без геометрии (№6, №32)', () => {
+  it('порядок ленты сохранён, полосы текст-строк — pass-through без геометрии (№6, №32, Т2а)', () => {
     const layout = layoutNotebook(demoNotebookFixture(), { widthChars: WIDE_W });
     expect(layout.ribbon.map((entry) => entry.kind)).toEqual([
-      'text',
+      'text-band',
       'tab',
-      'text',
+      'text-band',
       'tab',
-      'text',
+      'text-band',
     ]);
-    expect(textEntries(layout).map((entry) => entry.text)).toEqual([
+    expect(bandEntries(layout).flatMap((entry) => entry.members.map((m) => m.text))).toEqual([
       'Разминка по гамме E',
       'Переход на A',
       'Проверь звучание',
     ]);
-    for (const entry of textEntries(layout)) {
-      expect(Object.keys(entry).sort()).toEqual(['kind', 'lineId', 'text']);
+    for (const entry of bandEntries(layout)) {
+      expect(Object.keys(entry).sort()).toEqual(['bandId', 'kind', 'members']);
+      for (const member of entry.members) {
+        expect(Object.keys(member).sort()).toEqual(['lineId', 'text']);
+      }
     }
   });
 });

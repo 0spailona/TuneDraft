@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1010" viewBox="0 0 1500 1010">
+  <!-- Т2А · Разделение текст-строки. Дизайн-превью (предложение). Цвета — uiTheme (components/editor/theme.ts). -->
+  <defs>
+    <style>
+      .sans { font-family: 'DejaVu Sans', sans-serif; }
+      .mono { font-family: 'DejaVu Sans Mono', monospace; }
+      .cap  { font-size: 13px; fill: #666666; }
+      .ttl  { font-size: 15px; font-weight: bold; fill: #222222; }
+      .btn  { font-size: 14px; fill: #222222; }
+      .btnd { font-size: 14px; fill: #2E86C1; }
+      .mttl { font-size: 12px; fill: #999999; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="1010" fill="#FFFFFF"/>
+
+  <text class="sans ttl" x="30" y="42" font-size="22">Т2А · Разделение текст-строки — дизайн-превью (предложение)</text>
+  <text class="sans cap" x="30" y="68">Пункт «Разделить строку»: строка делится на левую и правую половины (½ + ½); весь текст остаётся в левой, правая — пустая и полноценная.</text>
+
+  <!-- ─────────────── Панель A: до разделения ─────────────── -->
+  <g transform="translate(20,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">1. До: одна длинная строка</text>
+
+    <!-- рамка строки -->
+    <rect x="35" y="120" width="280" height="58" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="50" y="156" font-size="15" fill="#222222">Припев: C G Am F</text>
+
+    <!-- точка лонг-тапа -->
+    <circle cx="240" cy="150" r="6" fill="#2E86C1"/>
+    <circle cx="240" cy="150" r="12" fill="none" stroke="#2E86C1" stroke-width="1.5" stroke-dasharray="3 3"/>
+    <text class="sans" x="252" y="118" font-size="12" fill="#2E86C1">лонг-тап 300 мс</text>
+
+    <text class="sans cap" x="16" y="742">Любой лонг-тап по рамке — сразу меню</text>
+    <text class="sans cap" x="16" y="762">(правка 2026-12-05); выделение —</text>
+    <text class="sans cap" x="16" y="782">только пунктом «Выделить» в меню.</text>
+    <text class="sans cap" x="16" y="802">Меню вызывается и у пустой строки.</text>
+  </g>
+
+  <!-- ─────────────── Панель B: меню, триггер «Разделить» ─────────────── -->
+  <g transform="translate(390,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">2. Меню: пункт «Разделить»</text>
+
+    <!-- скрим модальности -->
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- рамка строки -->
+    <rect x="35" y="120" width="280" height="58" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="50" y="156" font-size="15" fill="#222222">Припев: C G Am F</text>
+
+    <circle cx="90" cy="150" r="6" fill="#2E86C1"/>
+    <text class="sans" x="46" y="98" font-size="12" fill="#2E86C1">лонг-тап</text>
+
+    <!-- меню-карточка: триггерный пункт подсвечен -->
+    <g transform="translate(60,200)">
+      <rect x="4" y="4" width="200" height="222" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="222" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Строка</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#EAF4FB" stroke="#2E86C1" stroke-width="1.5"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Разделить строку</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="100" text-anchor="middle">Редактировать текст</text>
+      <rect x="12" y="120" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="142" text-anchor="middle">Выделить</text>
+      <rect x="12" y="162" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="184" text-anchor="middle">Удалить строку</text>
+    </g>
+
+    <text class="sans cap" x="16" y="452">Тап по подсвеченному пункту —</text>
+    <text class="sans cap" x="16" y="472">строка делится на левую и правую.</text>
+
+    <text class="sans cap" x="16" y="782">Пункт доступен и у половины после</text>
+    <text class="sans cap" x="16" y="802">деления; строка-система не делится.</text>
+  </g>
+
+  <!-- ─────────────── Панель C: результат ½ + ½ ─────────────── -->
+  <g transform="translate(760,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">3. После: ½ + ½</text>
+
+    <!-- метки половин -->
+    <text class="sans" x="104" y="105" font-size="13" fill="#999999" text-anchor="middle">½</text>
+    <text class="sans" x="244" y="105" font-size="13" fill="#999999" text-anchor="middle">½</text>
+
+    <!-- левая половина: весь текст -->
+    <rect x="35" y="120" width="138" height="76" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="44" y="150" font-size="13" fill="#222222">Припев:</text>
+    <text class="sans" x="44" y="172" font-size="13" fill="#222222">C G Am F</text>
+
+    <!-- правая половина: пустая -->
+    <rect x="175" y="120" width="138" height="76" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="244" y="162" font-size="12" fill="#999999" text-anchor="middle" font-style="italic">пустая</text>
+
+    <text class="sans cap" x="16" y="250">Весь текст — в левой строке.</text>
+    <text class="sans cap" x="16" y="270">Правая пустая, но полноценная:</text>
+    <text class="sans cap" x="16" y="290">свой id и все функции строки.</text>
+
+    <text class="sans cap" x="16" y="762">Длина каждой — половина родителя.</text>
+    <text class="sans cap" x="16" y="782">Деление только лево/право —</text>
+    <text class="sans cap" x="16" y="802">вертикальных половин нет.</text>
+  </g>
+
+  <!-- ─────────────── Панель D: правая строка полноценная ─────────────── -->
+  <g transform="translate(1130,95)">
+    <rect x="0" y="0" width="350" height="800" fill="#FAF7F0" stroke="#DDDDDD"/>
+    <text class="sans ttl" x="16" y="30">4. Правая — полноценная строка</text>
+
+    <rect x="20" y="60" width="310" height="690" fill="rgba(0,0,0,0.10)"/>
+
+    <!-- правая половина как текущая строка -->
+    <rect x="175" y="120" width="138" height="76" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="8"/>
+    <text class="sans" x="244" y="162" font-size="12" fill="#999999" text-anchor="middle" font-style="italic">пустая</text>
+
+    <circle cx="240" cy="160" r="6" fill="#2E86C1"/>
+    <text class="sans" x="200" y="108" font-size="12" fill="#2E86C1">лонг-тап</text>
+
+    <!-- то же меню: равноправие половин (clamp по краю документа) -->
+    <g transform="translate(110,250)">
+      <rect x="4" y="4" width="200" height="222" rx="12" fill="rgba(0,0,0,0.18)"/>
+      <rect x="0" y="0" width="200" height="222" rx="12" fill="#FFFFFF" stroke="#999999"/>
+      <text class="sans mttl" x="14" y="24">Строка</text>
+      <rect x="12" y="36" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="58" text-anchor="middle">Разделить строку</text>
+      <rect x="12" y="78" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="100" text-anchor="middle">Редактировать текст</text>
+      <rect x="12" y="120" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#999999"/>
+      <text class="sans btn" x="100" y="142" text-anchor="middle">Выделить</text>
+      <rect x="12" y="162" width="176" height="34" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+      <text class="sans btnd" x="100" y="184" text-anchor="middle">Удалить строку</text>
+    </g>
+
+    <text class="sans cap" x="16" y="560">Меню то же: обе строки равноправны,</text>
+    <text class="sans cap" x="16" y="580">у правой свой id; меню шире узкой</text>
+    <text class="sans cap" x="16" y="600">рамки — clamp по краю документа.</text>
+
+    <text class="sans cap" x="16" y="762">Повторное деление — у любой из половин;</text>
+    <text class="sans cap" x="16" y="782">слишком короткую строку пункт</text>
+    <text class="sans cap" x="16" y="802">не делит (отказ без изменений).</text>
+  </g>
+
+  <!-- ─────────────── Легенда ─────────────── -->
+  <g transform="translate(30,930)">
+    <rect x="0" y="0" width="130" height="18" fill="none" stroke="#999999" stroke-width="1.5" stroke-dasharray="7 5" rx="6"/>
+    <text class="sans cap" x="140" y="14">рамка строки-контейнера (пунктир)</text>
+    <rect x="390" y="0" width="130" height="18" rx="8" fill="#EAF4FB" stroke="#2E86C1" stroke-width="1.5"/>
+    <text class="sans cap" x="530" y="14">триггер разделения</text>
+    <rect x="700" y="0" width="130" height="18" rx="8" fill="#FAF7F0" stroke="#2E86C1"/>
+    <text class="sans cap" x="840" y="14">destructive-кнопка (как ColumnMenu)</text>
+    <rect x="1110" y="0" width="120" height="18" rx="12" fill="#FFFFFF" stroke="#999999"/>
+    <text class="sans cap" x="1240" y="14">карточка меню</text>
+  </g>
+</svg>

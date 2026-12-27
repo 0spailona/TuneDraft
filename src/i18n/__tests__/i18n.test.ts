@@ -97,6 +97,26 @@ describe('i18n словарь (smoke)', () => {
     }
   });
 
+  it('«Удалить выбранное» и предупреждения операций строк этапа 6 переведены (№36)', () => {
+    // №36: в меню колонки появляется «Удалить выбранное» — такт удаляется
+    // каскадом колонок (№19), вся строка — deleteLine.
+    expect(t('menu.column.deleteSelected')).toBe('Удалить выбранное');
+    // Коды отказов новых операций строк (move-line / delete-line /
+    // delete-selected-columns): line-not-found, position-out-of-range,
+    // column-not-found. Полнота относительно кортежа MODEL_ERROR_CODES
+    // (включая эти коды) держит отдельный тест выше; здесь — строки,
+    // которыми Entry мапит отказы именно строковых операций.
+    const lineOpWarnings: TranslationKey[] = [
+      'warning.line-not-found',
+      'warning.position-out-of-range',
+      'warning.column-not-found',
+    ];
+    for (const key of lineOpWarnings) {
+      expect(typeof t(key)).toBe('string');
+      expect(t(key).length).toBeGreaterThan(0);
+    }
+  });
+
   it('модалка текста переведена (№27)', () => {
     expect(t('modal.text.title.line')).toBe('Текст-строка');
     expect(t('modal.text.title.column')).toBe('Текст колонки');

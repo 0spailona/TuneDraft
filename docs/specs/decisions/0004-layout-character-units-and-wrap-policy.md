@@ -20,7 +20,7 @@ Second, the wrap policy for a tab line that exceeds the system strip width (№2
 
 3. **A measure wider than the capacity occupies a system alone.** When the very first measure of a system does not fit, it still opens the system and takes it whole: overflow by width is allowed, breaking the measure is not (№18). The wrap result remains at least one system per tab line, even an empty one (№20).
 
-4. **Text lines pass through.** Text ribbon lines carry no geometry: `TextLineLayout` preserves only the line's position in the ribbon and its unmodified text (№6, №19). Wrapping a proportional-font text line is a renderer/theme concern (№32); putting it in the layout kernel would couple the engine to fonts it must not see (R1).
+4. **Text lines pass through.** Text ribbon lines carry no geometry: a band entry (`TextBandLayout`, Т2а) preserves only the band's id and its members' ids, unmodified texts and width shares (`length?`, absent = full width; №6, №19). Wrapping a proportional-font text line is a renderer/theme concern (№32); putting it in the layout kernel would couple the engine to fonts it must not see (R1). The renderer lays the band's members side by side within one row cell (Т2а: left/right halves of a split).
 
 ## Consequences
 
