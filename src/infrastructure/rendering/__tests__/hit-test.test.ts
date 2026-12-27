@@ -12,17 +12,16 @@ import { bandedNotebookFixture } from '../../../domain/tabulature/fixtures';
 import {
   hitTestPlan,
   hitTestPlanAll,
-  hitTestRowBandFrame,
-  hitTestRowHandle,
+  hitTestRowFrameZone,
   hitTestRowResizeEdge,
 } from '../hit-test';
 import { buildNotebookDrawPlan } from '../plan';
 import { RESIZE_EDGE_GRAB_WIDTH_PX } from '../plan';
 import type {
   CellTarget,
-  DrawPrimitive,
   NotebookDrawPlan,
   RowBandFramePrimitive,
+  RowFrameZone,
   RowResizeEdgeZone,
   TextLineMeasurer,
 } from '../plan';
@@ -267,97 +266,57 @@ describe('(d) hit-тест детерминирован, зоны плана н�
   });
 });
 
-// ─── (e) Ручки строк (№36): hit-тест drag/удаления ──────────────────────────
+// ─── (e) Зоны захвата рамок (ТЗ этапа 7 Т2): hit-тест захвата контейнера ────
 
-describe('(e) hit-тест ручки строки (№36)', () => {
-  it('точка в прямоугольнике ключа 𝄢 таб-строки — ручка этой строки', () => {
-    const { plan } = buildDemo();
-    const tabHandle = plan.rowHandles.find((handle) => handle.kind === 'tab');
-    if (tabHandle === undefined) {
-      throw new Error('в плане нет ручки таб-строки');
+describe('(e) hitTestRowFrameZone: зона захвата = прямоугольник рамки (Т2)', () => {
+  /** Зона строки по lineId из таблицы зон плана (первая в порядке ленты). */
+  function zoneOfLine(plan: NotebookDrawPlan, lineId: EntityId): RowFrameZone {
+    const zone = plan.rowFrameZones.find((candidate) => candidate.lineId === lineId);
+    if (zone === undefined) {
+      throw new Error(`в плане нет зоны захвата строки ${lineId}`);
     }
-    const point = {
-      xPx: tabHandle.rect.xPx + tabHandle.rect.widthPx / 2,
-      yPx: tabHandle.rect.yPx + tabHandle.rect.heightPx / 2,
-    };
-    const hit = hitTestRowHandle(plan, point);
-    expect(hit?.lineId).toBe(tabHandle.lineId);
-    expect(hit?.kind).toBe('tab');
-  });
-
-  it('точка в полоске текст-строки — ручка текст-строки', () => {
-    const { plan } = buildDemo();
-    const textHandle = plan.rowHandles.find((handle) => handle.kind === 'text');
-    if (textHandle === undefined) {
-      throw new Error('в плане нет ручки текст-строки');
-    }
-    const point = { xPx: textHandle.rect.xPx + 1, yPx: textHandle.rect.yPx + 1 };
-    const hit = hitTestRowHandle(plan, point);
-    expect(hit?.lineId).toBe(textHandle.lineId);
-    expect(hit?.kind).toBe('text');
-  });
-
-  it('мимо ручек — null; ручка не является зоной выделения (№5)', () => {
-    const { plan } = buildDemo();
-    const handle = plan.rowHandles[0];
-    const outside = { xPx: handle.rect.xPx + handle.rect.widthPx + 5, yPx: handle.rect.yPx + 1 };
-    expect(hitTestRowHandle(plan, outside)).toBeNull();
-    // Точка ВНУТРИ ручки отдаёт ручку, но не цель выделения: тап/лонг-тап по
-    // ручке обслуживает drag строк (№36), а не выбор ячейки/колонки.
-    const inside = { xPx: handle.rect.xPx + 1, yPx: handle.rect.yPx + 1 };
-    expect(hitTestRowHandle(plan, inside)).not.toBeNull();
-    expect(hitTestPlan(plan, inside)).toBeNull();
-  });
-
-  it('точка в зоне второй/третьей системы — ручка той же таб-строки', () => {
-    const { plan, tabA } = buildDemo();
-    const lineZones = plan.rowHandles.filter(
-      (handle) => handle.kind === 'tab' && handle.lineId === tabA.id,
-    );
-    // Демо-строка A — широкая: минимум три системы, у каждой своя зона-ручка
-    // (полоса струн системы в жёлобе; ключ-глиф удалён из отрисовки
-    // правкой 2026-12-05, hit-геометрия сохранена).
-    expect(lineZones.length).toBeGreaterThanOrEqual(3);
-    for (const systemOrdinal of [1, 2]) {
-      const zone = lineZones[systemOrdinal];
-      expect(zone).toBeDefined();
-      const point = {
-        xPx: (zone?.rect.xPx ?? 0) + (zone?.rect.widthPx ?? 0) / 2,
-        yPx: (zone?.rect.yPx ?? 0) + (zone?.rect.heightPx ?? 0) / 2,
-      };
-      const hit = hitTestRowHandle(plan, point);
-      expect(hit?.lineId).toBe(tabA.id);
-      expect(hit?.kind).toBe('tab');
-    }
-  });
-
-  it('детерминизм (№14): повторный вызов — тот же результат', () => {
-    const { plan } = buildDemo();
-    const handle = plan.rowHandles[1];
-    const point = { xPx: handle.rect.xPx + 1, yPx: handle.rect.yPx + 1 };
-    expect(hitTestRowHandle(plan, point)).toEqual(hitTestRowHandle(plan, point));
-  });
-});
-
-// ─── (f) Рамка строки-контейнера (Т2а, этап 7, S1): hit-тест меню строки ────
-
-describe('(f) hit-тест пунктирной рамки контейнера (Т2а, этап 7, S1)', () => {
-  /** Рамка строки по lineId из примитивов плана. */
-  function frameOfLine(plan: DemoContext['plan'], lineId: EntityId): RowBandFramePrimitive {
-    const frame = plan.primitives.find(
-      (primitive): primitive is Extract<DrawPrimitive, { kind: 'rowBandFrame' }> =>
-        primitive.kind === 'rowBandFrame' && primitive.lineId === lineId,
-    );
-    if (frame === undefined) {
-      throw new Error(`в плане нет рамки строки ${lineId}`);
-    }
-    return frame;
+    return zone;
   }
 
-  it('точка внутри рамки текст-строки — рамка этой строки', () => {
+  /** Соседние рамки документа с минимальным зазором (для «СОЗДАТЬ»). */
+  function adjacentFrames(plan: NotebookDrawPlan): {
+    upper: RowFrameZone;
+    lower: RowFrameZone;
+    gapMidYPx: number;
+  } {
+    const sorted = [...plan.rowFrameZones].sort((a, b) => a.rect.yPx - b.rect.yPx);
+    let best: { upper: RowFrameZone; lower: RowFrameZone; gapMidYPx: number } | null = null;
+    for (let index = 1; index < sorted.length; index += 1) {
+      const upper = sorted[index - 1] as RowFrameZone;
+      const lower = sorted[index] as RowFrameZone;
+      const upperBottom = upper.rect.yPx + upper.rect.heightPx;
+      if (lower.rect.yPx > upperBottom) {
+        best = { upper, lower, gapMidYPx: (upperBottom + lower.rect.yPx) / 2 };
+        break;
+      }
+    }
+    if (best === null) {
+      throw new Error('в плане нет зазора между рамками');
+    }
+    return best;
+  }
+
+  it('точка внутри рамки таб-системы — зона с lineId строки-владельца', () => {
+    const { plan, tabA } = buildDemo();
+    const zone = zoneOfLine(plan, tabA.id);
+    const hit = hitTestRowFrameZone(plan, {
+      xPx: zone.rect.xPx + zone.rect.widthPx / 2,
+      yPx: zone.rect.yPx + zone.rect.heightPx / 2,
+    });
+    expect(hit).not.toBeNull();
+    expect(hit?.lineId).toBe(tabA.id);
+    expect(hit?.rect).toEqual(zone.rect);
+  });
+
+  it('точка внутри рамки текст-строки (члена полосы) — зона этой строки', () => {
     const context = buildDemo();
-    // Полоса (Т2а S4): рамки носят id строк полосы (layout разворачивает
-    // полосу в записи своих строк).
+    // Полоса (Т2а): зоны носят id строк полосы — контейнер каждого члена
+    // захватывается отдельно.
     const band = context.notebook.lines.find((entry) => entry.kind === 'text-band');
     if (band === undefined || band.kind !== 'text-band' || band.lines.length === 0) {
       throw new Error('фикстура сломана: в тетради нет полосы текст-строк');
@@ -366,46 +325,87 @@ describe('(f) hit-тест пунктирной рамки контейнера 
     if (textLine === undefined) {
       throw new Error('фикстура сломана: в полосе нет строк');
     }
-    const frame = frameOfLine(context.plan, textLine.id);
-    const hit = hitTestRowBandFrame(context.plan, {
-      xPx: frame.xPx + frame.widthPx / 2,
-      yPx: frame.yPx + frame.heightPx / 2,
+    const zone = zoneOfLine(context.plan, textLine.id);
+    const hit = hitTestRowFrameZone(context.plan, {
+      xPx: zone.rect.xPx + 1,
+      yPx: zone.rect.yPx + zone.rect.heightPx / 2,
     });
-    expect(hit).not.toBeNull();
     expect(hit?.lineId).toBe(textLine.id);
-    expect(hit?.kind).toBe('rowBandFrame');
   });
 
-  it('точка внутри рамки таб-системы — рамка этой системы (той же строки)', () => {
-    const context = buildDemo();
-    const frame = frameOfLine(context.plan, context.tabA.id);
-    const hit = hitTestRowBandFrame(context.plan, {
-      xPx: frame.xPx + frame.widthPx / 2,
-      yPx: frame.yPx + frame.heightPx / 2,
-    });
-    expect(hit).not.toBeNull();
-    expect(hit?.lineId).toBe(context.tabA.id);
+  it('рамки двух систем одной таб-строки — один lineId (захват = контейнер)', () => {
+    const { plan, tabA } = buildDemo();
+    const lineZones = plan.rowFrameZones.filter((zone) => zone.lineId === tabA.id);
+    // Демо-строка A — широкая: минимум три системы, у каждой своя зона
+    // (прямоугольник рамки системы), lineId у всех один.
+    expect(lineZones.length).toBeGreaterThanOrEqual(3);
+    for (const systemOrdinal of [1, 2]) {
+      const zone = lineZones[systemOrdinal];
+      expect(zone).toBeDefined();
+      const hit = hitTestRowFrameZone(plan, {
+        xPx: (zone?.rect.xPx ?? 0) + (zone?.rect.widthPx ?? 0) / 2,
+        yPx: (zone?.rect.yPx ?? 0) + (zone?.rect.heightPx ?? 0) / 2,
+      });
+      expect(hit?.lineId).toBe(tabA.id);
+    }
   });
 
-  it('мимо рамок (поля документа) и правый край рамки — null', () => {
-    const context = buildDemo();
-    const frame = frameOfLine(context.plan, context.tabA.id);
-    // Поля документа левее рамки (рамка — центральный блок, ТЗ этапа 7 Т1):
-    // вертикаль полей выше/ниже рамки — вне.
+  it('зазор между рамками (зона «СОЗДАТЬ») — null', () => {
+    const { plan } = buildDemo();
+    const { upper, gapMidYPx } = adjacentFrames(plan);
+    const point = { xPx: upper.rect.xPx + upper.rect.widthPx / 2, yPx: gapMidYPx };
+    expect(hitTestRowFrameZone(plan, point)).toBeNull();
+  });
+
+  it('краевой хвост ячейки вне рамки (низ документа) — null', () => {
+    const { plan } = buildDemo();
+    const lowest = [...plan.rowFrameZones].sort(
+      (a, b) => a.rect.yPx + a.rect.heightPx - (b.rect.yPx + b.rect.heightPx),
+    )[plan.rowFrameZones.length - 1];
+    if (lowest === undefined) {
+      throw new Error('в плане нет зон захвата');
+    }
+    const frameBottom = lowest.rect.yPx + lowest.rect.heightPx;
+    // Хвост последней ячейки между нижним пунктиром и высотой документа —
+    // зона «СОЗДАТЬ» (≥ minGapPx, §11.3): вне всех рамок.
+    const tailMidYPx = (frameBottom + plan.heightPx) / 2;
+    expect(tailMidYPx).toBeGreaterThan(frameBottom);
+    expect(hitTestRowFrameZone(plan, { xPx: WIDTH_PX / 2, yPx: tailMidYPx })).toBeNull();
+  });
+
+  it('правый/нижний край зоны исключены (contains, полузамкнутые интервалы)', () => {
+    const { plan, tabA } = buildDemo();
+    const zone = zoneOfLine(plan, tabA.id);
     expect(
-      hitTestRowBandFrame(context.plan, { xPx: 1, yPx: frame.yPx + frame.heightPx / 2 }),
-    ).toBeNull();
-    // Правый край исключён — та же семантика «лево/верх включительно»,
-    // что у зон тапа (№5).
-    expect(
-      hitTestRowBandFrame(context.plan, {
-        xPx: frame.xPx + frame.widthPx,
-        yPx: frame.yPx + frame.heightPx / 2,
+      hitTestRowFrameZone(plan, {
+        xPx: zone.rect.xPx + zone.rect.widthPx,
+        yPx: zone.rect.yPx + zone.rect.heightPx / 2,
       }),
     ).toBeNull();
+    expect(
+      hitTestRowFrameZone(plan, {
+        xPx: zone.rect.xPx + zone.rect.widthPx / 2,
+        yPx: zone.rect.yPx + zone.rect.heightPx,
+      }),
+    ).toBeNull();
+    expect(hitTestRowFrameZone(plan, { xPx: zone.rect.xPx, yPx: zone.rect.yPx })).not.toBeNull();
   });
 
-  it('план чтения (rowHandles: false) рамок не несёт — hit-тест всегда null (№40)', () => {
+  it('пунктирная кромка зоны — не зона выделения: тап в полосу паддинга рамки отдаёт null (№5)', () => {
+    const { plan, tabA } = buildDemo();
+    const zone = zoneOfLine(plan, tabA.id);
+    // Точка в ЛЕВОЙ полосе паддинга рамки (пунктир…контент): внутри зоны
+    // захвата, но вне полос тапа (ячейки/заголовки колонок живут в полосе
+    // контента, №5/№35) — рамка обслуживает захват, не выбор цели.
+    const point = {
+      xPx: zone.rect.xPx + 1,
+      yPx: zone.rect.yPx + zone.rect.heightPx / 2,
+    };
+    expect(hitTestRowFrameZone(plan, point)).not.toBeNull();
+    expect(hitTestPlan(plan, point)).toBeNull();
+  });
+
+  it('план чтения (rowHandles: false) зон не несёт — hit-тест всегда null (№40)', () => {
     const context = buildDemo();
     const readPlan = buildNotebookDrawPlan(
       context.notebook,
@@ -418,30 +418,28 @@ describe('(f) hit-тест пунктирной рамки контейнера 
         rowHandles: false,
       },
     );
-    expect(readPlan.primitives.some((primitive) => primitive.kind === 'rowBandFrame')).toBe(false);
-    expect(
-      hitTestRowBandFrame(readPlan, { xPx: WIDTH_PX / 2, yPx: readPlan.heightPx / 2 }),
-    ).toBeNull();
+    expect(readPlan.rowFrameZones).toEqual([]);
+    const { plan } = buildDemo();
+    const zone = plan.rowFrameZones[0];
+    if (zone === undefined) {
+      throw new Error('в плане правки нет зон захвата');
+    }
+    const point = {
+      xPx: zone.rect.xPx + zone.rect.widthPx / 2,
+      yPx: zone.rect.yPx + zone.rect.heightPx / 2,
+    };
+    expect(hitTestRowFrameZone(plan, point)).not.toBeNull();
+    expect(hitTestRowFrameZone(readPlan, point)).toBeNull();
   });
 
   it('детерминизм (№14): повторный вызов — тот же результат', () => {
-    const context = buildDemo();
-    const band = context.notebook.lines.find((entry) => entry.kind === 'text-band');
-    if (band === undefined || band.kind !== 'text-band' || band.lines.length === 0) {
-      throw new Error('фикстура сломана: в тетради нет полосы текст-строк');
+    const { plan } = buildDemo();
+    const zone = plan.rowFrameZones[1];
+    if (zone === undefined) {
+      throw new Error('в плане нет второй зоны захвата');
     }
-    const textLine = band.lines[0];
-    if (textLine === undefined) {
-      throw new Error('фикстура сломана: в полосе нет строк');
-    }
-    const frame = frameOfLine(context.plan, textLine.id);
-    const point = {
-      xPx: frame.xPx + frame.widthPx / 2,
-      yPx: frame.yPx + frame.heightPx / 2,
-    };
-    expect(hitTestRowBandFrame(context.plan, point)).toEqual(
-      hitTestRowBandFrame(context.plan, point),
-    );
+    const point = { xPx: zone.rect.xPx + 1, yPx: zone.rect.yPx + 1 };
+    expect(hitTestRowFrameZone(plan, point)).toEqual(hitTestRowFrameZone(plan, point));
   });
 });
 

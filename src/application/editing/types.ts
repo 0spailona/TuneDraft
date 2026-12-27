@@ -6,7 +6,13 @@
 // (№26, Infrastructure) достижим исключительно через объявленный здесь
 // интерфейс PocketWriter — реализацию вводят на Entry-уровне (R3).
 
-import type { EntityId, ModelErrorCode, Notebook } from '../../domain/tabulature/types';
+import type {
+  Column,
+  ColumnText,
+  EntityId,
+  ModelErrorCode,
+  Notebook,
+} from '../../domain/tabulature/types';
 import type { EditorHistory } from './history';
 
 // ─── Режим и выделение (№40, №5, №35) ───────────────────────────────────────
@@ -58,6 +64,33 @@ export interface LinesSelection {
 
 /** Выделение — ячейка, колонка, диапазон колонок или набор строк (№5, №35, №36, Т2а). */
 export type Selection = CellSelection | ColumnSelection | ColumnRangeSelection | LinesSelection;
+
+// ─── Ссылки контейнеров drag'а (Т2б) ────────────────────────────────────────
+
+/**
+ * Ссылка контейнера (Т2б): единица драга — зона захвата плана (Т2).
+ * lineId — id строки-владельца: у таб-контейнера — id таб-строки, а
+ * systemOrdinal — номер её системы (0..n, у каждой системы строки свой
+ * контейнер); у текст-контейнера lineId — id ЧЛЕНА полосы, а systemOrdinal
+ * равен null (полоса — один ряд с 1..2 рамками-сегментами, Т2а).
+ */
+export interface MoveContainerRef {
+  readonly lineId: EntityId;
+  readonly systemOrdinal: number | null;
+}
+
+/**
+ * Ссылка стыка-цели (Т2б): «хвост встаёт ПЕРЕД контейнером before».
+ * before.lineId — id строки-РЯДА из rowLineIds плана: у таб-ряда — id таб-
+ * строки, и systemOrdinal — порядковый номер системы в ней (стык может
+ * проходить ВНУТРИ многосистемной строки — между её системами); у ряда
+ * полосы — id полосы, systemOrdinal = null. before = null — стык после
+ * последнего ряда (конец ленты). Id ЧЛЕНА полосы в before не встречается —
+ * стыки адресуются верхним уровнем ленты (№19).
+ */
+export interface MoveContainerTargetRef {
+  readonly before: MoveContainerRef | null;
+}
 
 // ─── Интенты: операции этапов 5–6 + undo/redo тулбара (№37) ─────────────────
 
@@ -175,6 +208,36 @@ export type EditorIntent =
     }
   | {
       /**
+       * Переместить контейнер драга (Т2б, вариант А): drop реструктуризацией
+       * строк — у таб-строки-источника отрезается хвост систем начиная с
+       * захваченной (splitTabLineAtSystem), хвост встаёт на стык-цель
+       * самостоятельной строкой (insertLine/moveLine); текст-контейнер —
+       * перестановка полосы (moveLine) или извлечение члена пары
+       * (deleteLines + insertLine, свежий id полосы — №19). Один интент =
+       * одна мутация = один undo-шаг (№25/№26); первый отказ составной
+       * операции отменяет всё (прецедент delete-selected-columns).
+       *
+       * containerRef — захваченный контейнер (зона захвата плана, Т2):
+       * systemOrdinal — номер системы таб-строки (0..n), у текст-члена
+       * полосы — null (lineId — id члена). targetRef — стык-цель «перед
+       * контейнером»: before.lineId — id строки-ряда из rowLineIds (у
+       * таб-ряда — id строки с systemOrdinal = порядковый номер системы
+       * в ней, у ряда полосы — id полосы, systemOrdinal = null);
+       * before = null — стык после последнего ряда (конец ленты).
+       * Нечитаемый targetRef (гонка мутаций посреди жеста) — тихая отмена:
+       * контроллер возвращает тетрадь той же ссылкой (мутации нет).
+       *
+       * targetWidthChars — транспортный вход (прецедент columnCount у
+       * insert-tab-line): ёмкость, на которой резолвятся системы источника
+       * и цели (тот же layoutTargetWidthChars, что строит план).
+       */
+      readonly type: 'move-container';
+      readonly containerRef: MoveContainerRef;
+      readonly targetRef: MoveContainerTargetRef;
+      readonly targetWidthChars: number;
+    }
+  | {
+      /**
        * Удалить строку ленты целиком (№36: drop в корзину и «вся строка»
        * в «Удалить выбранное»): deleteLine уносит таб-строку вместе с
        * колонками, каскад колонок (№19) — их ноты и тексты.
@@ -265,6 +328,39 @@ export type EditorIntent =
       readonly memberRows?: Readonly<Record<string, number>>;
     }
   | {
+      /**
+       * Копировать колонки таб-строки в буфер сессии (Т6, этап 7): columnIds —
+       * явные id колонок диапазона (R6) в порядке модели; буфер получает
+       * снимок «колонки + их тексты» (ColumnsFragment домена). НЕ мутация
+       * тетради: ни undo-шага (№25), ни эффекта кармана (№26), тетрадь
+       * возвращается той же ссылкой; успешное копирование снимает прежнее
+       * предупреждение. Отказы (пустой список, неизвестная строка/колонка,
+       * цель — не таб-строка) кладут предупреждение и не трогают буфер.
+       * Источник текст-фрагментов (буфер kind 'text') появится вместе с
+       * отложенным контекстным меню строк — тип-задел (ТЗ-7 §Т6).
+       */
+      readonly type: 'copy-columns';
+      readonly lineId: EntityId;
+      readonly columnIds: readonly EntityId[];
+    }
+  | {
+      /**
+       * Заменить диапазон колонок содержимым буфера (Т6, этап 7): модель
+       * выполняет атомарные replaceColumns — удаление диапазона (каскад
+       * текстов №19) и вставку клонов со свежими id всех сущностей —
+       * один undo-шаг (№25) и один эффект кармана (№26). Содержимое берётся
+       * из state.clipboard (снимок на момент копирования; мутации тетради
+       * после копирования снимок не меняют). Тип-гейтинг (ТЗ-7 §Т6):
+       * цель адресована колонками, поэтому буфер обязан быть kind 'tab' —
+       * пустой буфер ('invalid-notebook') и текст-фрагмент
+       * ('clipboard-type-mismatch') отказывают до мутации; тот же гейт
+       * держит меню (кнопка скрыта без совместимого буфера).
+       */
+      readonly type: 'replace-columns';
+      readonly lineId: EntityId;
+      readonly columnIds: readonly EntityId[];
+    }
+  | {
       /** Отменить последнее действие: снимок тетради до мутации (№25, №37). */
       readonly type: 'undo';
     }
@@ -312,6 +408,34 @@ export interface PocketWriter {
   write(notebook: Notebook): void;
 }
 
+// ─── Буфер сессии (Т6, этап 7) ──────────────────────────────────────────────
+
+/**
+ * Типизированный буфер редактора (ТЗ-7 §Т6) — значение СЕССИИ, не тетради:
+ * в undo/redo-снимки (№25) и JSON (№22) не попадает, переживает отмены.
+ * Вид 'tab' — снимок ColumnsFragment домена (колонки с нотами и их тексты,
+ * внутренние id — исходные: свежие выдаёт replaceColumns при вставке, №19,
+ * поэтому один снимок вставляется повторно без конфликтов); источник —
+ * интент 'copy-columns'. Вид 'text' — тип-задел: источник (копирование
+ * текст-строк) появится вместе с отложенным контекстным меню строк.
+ * Кросс-типная вставка запрещена (гейтинг в контроллере и меню, ТЗ-7 §Т6):
+ * 'tab' вставляется только в таб-строку, 'text' — только в текст-строку.
+ */
+export interface TabColumnsClipboard {
+  readonly kind: 'tab';
+  readonly columns: readonly Column[];
+  readonly texts: readonly ColumnText[];
+}
+
+/** Текст-фрагмент буфера (Т6, тип-задел — ТЗ-7 §Т6). */
+export interface TextClipboard {
+  readonly kind: 'text';
+  readonly text: string;
+}
+
+/** Буфер пуст до первого «Копировать»; меню держит «Заменить» скрытой. */
+export type EditorClipboard = TabColumnsClipboard | TextClipboard | null;
+
 /** Состояние редактора — единственный источник истины для Entry-уровня. */
 export interface EditorState {
   readonly notebook: Notebook;
@@ -322,6 +446,12 @@ export interface EditorState {
   readonly warning: EditorWarning | null;
   /** История отмен (№25, №37) — см. history.ts. */
   readonly history: EditorHistory;
+  /**
+   * Буфер сессии (Т6): снимок для «Заменить». Не мутирует тетрадь и не
+   * пишет карман до применения ('replace-columns'); undo/redo буфер не
+   * трогают — он вне истории тетради (№25).
+   */
+  readonly clipboard: EditorClipboard;
 }
 
 /** Результат applyIntent: новое состояние + эффекты стадии PERSIST. */

@@ -34,18 +34,13 @@ import type {
   Selection,
 } from '../../src/application/editing/types';
 import {
-  isRibbonTrashHit,
-  RIBBON_AUTOSCROLL_EDGE_ZONE_PX,
   RIBBON_AUTOSCROLL_TICK_MS,
   resolveDeletionIntent,
-  resolveRibbonDrop,
+  resolveMoveContainerTarget,
   resolveRibbonInsertPosition,
   ribbonAutoscrollSpeedPxPerTick,
 } from '../../src/application/editing/ribbon-gestures';
-import type {
-  RibbonGeometry,
-  RibbonTrashRect,
-} from '../../src/application/editing/ribbon-gestures';
+import type { RibbonGeometry } from '../../src/application/editing/ribbon-gestures';
 import { canRedo, canUndo } from '../../src/application/editing/history';
 import { systemCapacity } from '../../src/domain/layout-engine';
 import {
@@ -61,18 +56,17 @@ import type {
   TabLine,
 } from '../../src/domain/tabulature/types';
 import { NotebookCanvas } from '../../src/infrastructure/rendering/NotebookCanvas';
-import { hitTestRowBandFrame } from '../../src/infrastructure/rendering/hit-test';
 import type { HitTestPoint, HitTestResult } from '../../src/infrastructure/rendering/hit-test';
 import type {
   LongPressEvent,
   ResizeEdgeDragHandlers,
   RibbonDragHandlers,
-  RibbonDragMode,
   RibbonScrollApi,
 } from '../../src/infrastructure/rendering/NotebookCanvas';
 import type {
   NotebookDrawPlan,
   RowBandFramePrimitive,
+  RowFrameZone,
   RowResizeEdgeZone,
   SelectionTarget,
 } from '../../src/infrastructure/rendering/plan';
@@ -80,8 +74,6 @@ import {
   buildFullDrawPlan,
   dragPreviewSliceOfPlan,
   layoutTargetWidthChars,
-  MIN_ROW_HANDLE_WIDTH_PX,
-  tuningLabelMarginPx,
 } from '../../src/infrastructure/rendering/plan';
 import {
   buildNotebookPicture,
@@ -93,12 +85,12 @@ import { theme as canvasTheme } from '../../src/infrastructure/rendering/theme';
 import { t } from '../../src/i18n';
 import type { TranslationKey } from '../../src/i18n';
 import { ColumnMenu } from './ColumnMenu';
+import { resolveColumnMenuMode } from './column-menu-gates';
 import { FretPanel } from './FretPanel';
 import { LineMenu } from './LineMenu';
 import type { LineMenuItem } from './LineMenu';
-import { rowGrabbed, trashArmed, trashEntered } from './haptics';
+import { rowDropped, rowGrabbed } from './haptics';
 import { RibbonDragOverlay } from './RibbonDragOverlay';
-import { RibbonTrashOverlay } from './RibbonTrashOverlay';
 import { RowTypePicker } from './RowTypePicker';
 import { TextEntryModal } from './TextEntryModal';
 import type { TextEntryKind } from './TextEntryModal';
@@ -141,6 +133,11 @@ const WARNING_KEYS: Readonly<Record<ModelErrorCode, TranslationKey>> = {
   'merge-not-aligned': 'warning.merge-not-aligned',
   'merge-length-mismatch': 'warning.merge-length-mismatch',
   'invalid-length': 'warning.invalid-length',
+  // Т6/З3 (ТЗ-7 §Т6): отказ «Заменить» с несовместимым буфером — меню держит
+  // кнопку скрытой (тип-гейтинг), до контроллера доходит только при гонке
+  // стейтов. Код уже в домене (ModelErrorCode), маппинг обязателен для
+  // полноты этой таблицы.
+  'clipboard-type-mismatch': 'warning.clipboard-type-mismatch',
 };
 
 /** Действие UI-слоя: посчитанный контроллером стейт или локальное изменение экрана. */
@@ -195,15 +192,6 @@ interface TextDraft {
   readonly position?: number;
 }
 
-// ─── Drag строк за ручки (№36, этап 6): константы размещения корзины ────────
-
-/** Ширина корзины-оверлея (№36; размещение — решение имплементации). */
-const TRASH_WIDTH_PX = 132;
-/** Высота корзины-оверлея (№36). */
-const TRASH_HEIGHT_PX = 72;
-/** Отступ корзины от нижнего края вьюпорта канвы (№36). */
-const TRASH_BOTTOM_MARGIN_PX = 24;
-
 // ─── Минимальная цель нажатия (№37, №40): вертикальный hitSlop ──────────────
 
 /**
@@ -216,16 +204,71 @@ const TRASH_BOTTOM_MARGIN_PX = 24;
  */
 const TOUCH_TARGET_HIT_SLOP = { top: 10, bottom: 10 };
 
-/** Захваченная строка drag'а: что нужно обработчикам и оверлею (№36). */
+/** Захваченный контейнер drag'а: что нужно обработчикам и оверлею (Т2, №36). */
 interface RibbonDragState {
+  /** Строка ленты — владелец контейнера (таб-строка или член полосы). */
   readonly lineId: EntityId;
-  readonly mode: RibbonDragMode;
+  /** Индекс строки-ряда в ленте (срез превью — dragPreviewSliceOfPlan). */
   readonly rowIndex: number;
-  readonly rowTopPx: number;
-  readonly rowHeightPx: number;
-  /** Смещение пальца от верха строки в точке захвата (превью едет за пальцем). */
-  readonly grabOffsetPx: number;
+  /**
+   * Порядковый номер рамки контейнера в своей строке (система таб-строки
+   * или член полосы): перерасчёт геометрии после мутации вторым пальцем
+   * находит ту же рамку в новом плане (мутации драга в Т2 нет, но undo/
+   * меню вторым пальцем перестраивают план посреди жеста).
+   */
+  readonly zoneOrdinal: number;
+  /** Прямоугольник рамки-контейнера (зона плана; отсечение превью). */
+  readonly zoneRect: RowFrameZone['rect'];
+  /** Смещение пальца от ЛЕВОГО края рамки в точке захвата (follow-x). */
+  readonly grabOffsetX: number;
+  /** Смещение пальца от ВЕРХА рамки в точке захвата (follow-y). */
+  readonly grabOffsetY: number;
+  /** Текст-строка (член полосы) — контейнер текста, не таб-система. */
   readonly isTextRow: boolean;
+}
+
+/**
+ * Строка-ряд зоны захвата (Т2): у таб-строки zone.lineId — id строки, у
+ * члена полосы — id члена (rowLineIds несёт id полосы). Оба случая — поиск
+ * по таблицам плана; −1 — строка не найдена (undo убил её посреди жеста).
+ */
+function rowIndexForFrameZone(plan: NotebookDrawPlan, lineId: EntityId): number {
+  const direct = plan.rowLineIds.indexOf(lineId);
+  if (direct !== -1) {
+    return direct;
+  }
+  return plan.rowMemberIds.findIndex((members) => members.includes(lineId));
+}
+
+/**
+ * Зоны захвата строки-ряда в порядке ленты (Т2, №14): у таб-строки — по
+ * одной на систему (одинаковый lineId), у полосы — по одной на члена
+ * (свой lineId). Порядок списка — порядок построения ленты.
+ */
+function frameZonesOfRow(plan: NotebookDrawPlan, rowIndex: number): readonly RowFrameZone[] {
+  const rowId = plan.rowLineIds[rowIndex];
+  if (rowId === undefined) {
+    return [];
+  }
+  const memberIds = plan.rowMemberIds[rowIndex] ?? [];
+  if (memberIds.length > 0) {
+    return memberIds
+      .map((memberId) => plan.rowFrameZones.find((zone) => zone.lineId === memberId))
+      .filter((zone): zone is RowFrameZone => zone !== null);
+  }
+  return plan.rowFrameZones.filter((zone) => zone.lineId === rowId);
+}
+
+/**
+ * Порядковый номер зоны в своей строке (Т2): совпадение по lineId и вертикали
+ * рамки — зона приходит из ПЛАНА КАНАВЫ (тождественного жестового двойника
+ * экрана по построению, №14, но другого объекта): идентичность сравнивает
+ * значения. −1 — зона не найдена (жест и план разошлись — не должно быть).
+ */
+function frameZoneOrdinal(plan: NotebookDrawPlan, rowIndex: number, zone: RowFrameZone): number {
+  return frameZonesOfRow(plan, rowIndex).findIndex(
+    (candidate) => candidate.lineId === zone.lineId && candidate.rect.yPx === zone.rect.yPx,
+  );
 }
 
 /**
@@ -239,7 +282,11 @@ function sameIdList(a: readonly EntityId[], b: readonly EntityId[]): boolean {
 
 /** Вырезка таблиц границ строк из полного плана — решения жестов (№28). */
 function ribbonGeometryOf(plan: NotebookDrawPlan): RibbonGeometry {
-  return { rowOffsetsPx: plan.rowOffsetsPx, rowLineIds: plan.rowLineIds };
+  return {
+    rowOffsetsPx: plan.rowOffsetsPx,
+    rowLineIds: plan.rowLineIds,
+    rowMemberIds: plan.rowMemberIds,
+  };
 }
 
 export interface EditorScreenProps {
@@ -376,22 +423,42 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   /**
    * Интент → контроллер (3а ревью ST-5): applyIntent исполняется на
    * актуальном состоянии на уровне события, эффекты конвейера (карман, №26)
-   * исполняются здесь же — редьюсер остаётся чистым setter'ом.
+   * исполняются здесь же — редьюсер остаётся чистым setter'ом. Возвращает,
+   * применилась ли мутация: та же ссылка тетради — тихая отмена/отказ
+   * (контракт no-op конвейера); хаптике drop'а нужен факт применения.
    */
   const dispatchIntent = useCallback(
-    (intent: EditorIntent) => {
-      const outcome = applyIntent(stateRef.current, intent, idGen);
+    (intent: EditorIntent): boolean => {
+      const before = stateRef.current;
+      const outcome = applyIntent(before, intent, idGen);
       for (const effect of outcome.effects) {
         if (effect.kind === 'write-pocket') {
           pocketWriter.write(effect.notebook);
         }
       }
       dispatch({ type: 'mutation', state: outcome.state });
+      return outcome.state.notebook !== before.notebook;
     },
     [idGen],
   );
 
-  // ─── Drag строк за ручки (№36, этап 6): перенос и корзина ─────────────
+  // ─── Захват контейнера лонг-тапом (ТЗ этапа 7 Т2, №36) ────────────────
+
+  /**
+   * Автоскролл drag'а: включён с семантикой drop (Т2б — §3 ТЗ: «вернётся
+   * с семантикой drop — Т2б»). Тикер, зоны края и скорость — код этапа 6
+   * с чистыми тестами; флаг гейтит только СТАРТ тикера.
+   */
+  const RIBBON_AUTOSCROLL_ACTIVE = true;
+
+  // Ёмкость ленты в символах (Т2б): транспортный вход интента move-container —
+  // та же арифметика цели расклада, что строит план (layoutTargetWidthChars,
+  // №20/№23): системы, которые резолвит splitTabLineAtSystem, совпадают с
+  // нарисованными.
+  const targetWidthChars = useMemo(
+    () => layoutTargetWidthChars(widthPx, advancePx, canvasTheme),
+    [widthPx, advancePx],
+  );
 
   const [drag, setDrag] = useState<RibbonDragState | null>(null);
   // Актуальное состояние drag'а для тикера автоскролла и drop'а (приём
@@ -406,8 +473,8 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   // нулевая, точка уплывала из зоны края за 2–4 тика — автоскролл глох.
   const pointerViewportYRef = useRef(0);
   // scrollY — shared value канвы: фактический offset UI-потока (2-й тур
-  // ревью этапа 6, находка 2а), без лага JS-отчёта onScroll — его читают
-  // и тикер, и решения корзины, и сборка документ-координаты.
+  // ревью этапа 6, находка 2а), без лага JS-отчёта onScroll — его читает
+  // и тикер автоскролла (включён с Т2б, ADR-0009 §2).
   const scrollYShared = useSharedValue(0);
   const [canvasViewportHeightPx, setCanvasViewportHeightPx] = useState<number | null>(null);
   // Зеркало высоты вьюпорта (приём stateRef): тело тика читает ref — тик
@@ -415,13 +482,14 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   const canvasViewportHeightPxRef = useRef<number | null>(null);
   const scrollApiRef = useRef<RibbonScrollApi | null>(null);
   const tickerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Позиции оверлея drag'а (№36): shared values reanimated — движение пальца
+  // Позиции превью захвата (Т2): shared values reanimated — движение пальца
   // не пере-рендерит React (№11); пишет экран (onMove из канвы), читают
-  // анимированные стили оверлея.
+  // анимированные стили оверлея. Линия вставки (insertLine*) — стык-цель
+  // drop'а (Т2б): видимость ведёт резолвер на каждом движении.
+  const previewX = useSharedValue(0);
   const previewY = useSharedValue(0);
   const insertLineY = useSharedValue(0);
   const insertLineVisible = useSharedValue(false);
-  const trashActive = useSharedValue(false);
 
   const handleCanvasAreaLayout = useCallback((event: LayoutChangeEvent) => {
     const height = Math.floor(event.nativeEvent.layout.height);
@@ -431,21 +499,7 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     }
   }, []);
 
-  // Корзина (№36): центр по x полосы, у нижнего края вьюпорта канвы;
-  // приколочена к вьюпорту — координаты вьюпорта, не документа.
-  const trashRect: RibbonTrashRect | null = useMemo(() => {
-    if (canvasViewportHeightPx === null) {
-      return null;
-    }
-    return {
-      xPx: Math.max(0, (widthPx - TRASH_WIDTH_PX) / 2),
-      yPx: canvasViewportHeightPx - TRASH_BOTTOM_MARGIN_PX - TRASH_HEIGHT_PX,
-      widthPx: TRASH_WIDTH_PX,
-      heightPx: TRASH_HEIGHT_PX,
-    };
-  }, [canvasViewportHeightPx, widthPx]);
-
-  /** Останов автоскролла и разбор состояния drag'а — без мутации (№36). */
+  /** Останов автоскролла и разбор состояния drag'а — без мутации (Т2/№36). */
   const stopRibbonDrag = useCallback(() => {
     if (tickerRef.current !== null) {
       clearInterval(tickerRef.current);
@@ -453,11 +507,15 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     }
     dragRef.current = null;
     setDrag(null);
-    trashActive.value = false;
     insertLineVisible.value = false;
-  }, [trashActive, insertLineVisible]);
+  }, [insertLineVisible]);
 
   const startAutoscrollTicker = useCallback(() => {
+    // Т2б: автоскролл включён (ADR-0009 §2) — флаг выше оставлен страховкой
+    // быстрого отключения: при false старт тикера не выполняется.
+    if (!RIBBON_AUTOSCROLL_ACTIVE) {
+      return;
+    }
     if (tickerRef.current !== null || canvasViewportHeightPxRef.current === null) {
       return;
     }
@@ -467,101 +525,80 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       if (current === null || viewportHeightPx === null) {
         return;
       }
-      // Корзина под пальцем (№36) — документ из-под неподвижного пальца
-      // не едет (ревью этапа 6, находка 3а): скролл уводил бы цель дропа.
-      // trashActive пишет handleRibbonDragMove на каждый шаг delete-жеста;
-      // тикер остаётся живым и возобновляется, как только палец уходит
-      // с корзины.
-      if (trashActive.value) {
-        return;
-      }
       // Точка жеста — координата вьюпорта (ревью этапа 6, находка 1б): у
-      // неподвижного пальца она не меняется, и автоскролл не «уплывает»
-      // из зоны края. Координата документа для решений и оверлеев
-      // собирается на тике: актуальный offset скролла (UI-поток) до
-      // scrollTo, целевой — после него (scrollTo — мгновенный прыжок,
-      // animated: false — кадр покажет уже целевой offset).
+      // неподвижного пальца она не меняется. Координата документа собирается
+      // на тике: актуальный offset скролла (UI-поток) до scrollTo, целевой —
+      // после него (scrollTo — мгновенный прыжок, animated: false).
       const actualScrollY = scrollYShared.value;
       const viewportYPx = pointerViewportYRef.current;
-      // Delete-режим, полоса под корзиной (3-й тур ревью этапа 6, находка
-      // 4а): корзина не доходит до края экрана — в нижней зоне скролла
-      // trashActive уже false, но документ уводить нельзя: дроп уезжает
-      // из-под пальца у самой корзины. Граница — та же, что в зоне края
-      // ribbonAutoscrollSpeedPxPerTick; верхняя зона скроллит как раньше.
-      if (
-        current.mode === 'delete' &&
-        viewportYPx > viewportHeightPx - RIBBON_AUTOSCROLL_EDGE_ZONE_PX
-      ) {
-        return;
-      }
       const speed = ribbonAutoscrollSpeedPxPerTick(viewportYPx, viewportHeightPx);
       if (speed !== 0) {
         // Кламп цели по максимуму документа (5-й тур ревью этапа 6, находка
         // 2а): у конца ленты фактический offset застывает на maxY, и
-        // неклампнутая цель на каждом тике уводит превью и линию вставки
-        // ниже пальца до первого его движения. Для короткого документа
-        // maxY = 0 — тот же кламп, что делает сам ScrollView.
+        // неклампнутая цель на каждом тике уводит превью ниже пальца до
+        // первого его движения. Для короткого документа maxY = 0 — тот же
+        // кламп, что делает сам ScrollView.
         const maxY = Math.max(0, gesturePlanRef.current.heightPx - viewportHeightPx);
         const targetYPx = Math.min(Math.max(0, actualScrollY + speed), maxY);
         scrollApiRef.current?.scrollTo(targetYPx);
-        // Превью и линия вставки приклеены к пальцу (та же находка 1б):
-        // при неподвижном пальце события движения не приходят — оверлеи
-        // пересчитываются из точки жеста сами, той же арифметикой,
-        // что в handleRibbonDragMove.
+        // Превью приклеено к пальцу (та же находка 1б): при неподвижном
+        // пальце события движения не приходят — позиция пересчитывается из
+        // точки жеста самой (follow-x пересчитает onMove при следующем
+        // движении; тикер в Т2 правит только вертикаль).
         const pointerDocYPx = viewportYPx + targetYPx;
-        previewY.value = pointerDocYPx - current.grabOffsetPx;
-        if (current.mode === 'move') {
-          const decision = resolveRibbonDrop(
-            ribbonGeometryOf(gesturePlanRef.current),
-            current.lineId,
-            pointerDocYPx,
-          );
-          insertLineVisible.value = decision !== null && !decision.isNoOp;
-          if (decision !== null) {
-            insertLineY.value = decision.boundaryYPx;
-          }
-        }
+        previewY.value = pointerDocYPx - current.grabOffsetY;
       }
     }, RIBBON_AUTOSCROLL_TICK_MS);
-  }, [trashActive, previewY, insertLineY, insertLineVisible]);
+  }, [previewY, scrollYShared]);
 
   const handleRibbonDragStart = useCallback(
-    (lineId: EntityId, mode: RibbonDragMode, start: HitTestPoint) => {
+    (zone: RowFrameZone, start: HitTestPoint) => {
       // План и модель — из зеркал (2б): identity колбэка не зависит от
       // мутаций, канва не пересобирает активный жест посреди drag'а.
       const plan = gesturePlanRef.current;
-      const rowIndex = plan.rowLineIds.indexOf(lineId);
-      const modelLine = stateRef.current.notebook.lines.find((l) => l.id === lineId);
-      if (rowIndex === -1 || modelLine === undefined) {
+      const rowIndex = rowIndexForFrameZone(plan, zone.lineId);
+      const zoneOrdinal = frameZoneOrdinal(plan, rowIndex, zone);
+      // Зона обязана принадлежать своей строке ряда: у таб-строки lineId —
+      // id строки, у члена полосы — id из rowMemberIds (план — единственный
+      // источник геометрии и принадлежности, №14; валидация модели не нужна).
+      const rowId = plan.rowLineIds[rowIndex];
+      const memberIds = plan.rowMemberIds[rowIndex] ?? [];
+      if (
+        rowIndex === -1 ||
+        zoneOrdinal === -1 ||
+        rowId === undefined ||
+        (zone.lineId !== rowId && !memberIds.includes(zone.lineId))
+      ) {
         return;
       }
-      const rowTopPx = plan.rowOffsetsPx[rowIndex];
+      const zoneRect = zone.rect;
       const next: RibbonDragState = {
-        lineId,
-        mode,
+        lineId: zone.lineId,
         rowIndex,
-        rowTopPx,
-        rowHeightPx: plan.rowOffsetsPx[rowIndex + 1] - rowTopPx,
-        grabOffsetPx: start.yPx - rowTopPx,
-        isTextRow: modelLine.kind === 'text-band',
+        zoneOrdinal,
+        zoneRect,
+        grabOffsetX: start.xPx - zoneRect.xPx,
+        grabOffsetY: start.yPx - zoneRect.yPx,
+        isTextRow: memberIds.length > 0,
       };
       dragRef.current = next;
       setDrag(next);
-      // Захват строки (ADR-0008): тактильный отклик после ранних возвратов —
-      // вибрирует только реальный захват (строка найдена в плане и модели).
+      // Точка жеста — вьюпорт (находка 1б); scrollYShared — актуальный offset
+      // без лага JS-отчёта. Превью стоит на месте рамки до первого движения.
+      // Вибрация захвата — в момент АКТИВАЦИИ драга (ревизия 4 плана Т2 —
+      // гибрид: лонг-тап только армит и открывает меню строки, захватом
+      // считается первое движение за порог; ADR-0008, поправка 2026-12-25).
+      // Меню, успевшее открыться на лонг-тапе, прячется: движение — драг.
       rowGrabbed();
-      // Точка жеста — вьюпорт (находка 1б): старт до автоскролла,
-      // scrollYShared — актуальный offset без лага JS-отчёта.
+      setLineMenuFrame(null);
       pointerViewportYRef.current = start.yPx - scrollYShared.value;
-      previewY.value = rowTopPx;
-      if (mode === 'move') {
-        const decision = resolveRibbonDrop(ribbonGeometryOf(plan), lineId, start.yPx);
-        insertLineVisible.value = decision !== null && !decision.isNoOp;
-        insertLineY.value = decision === null ? rowTopPx : decision.boundaryYPx;
-      }
+      previewY.value = zoneRect.yPx;
+      previewX.value = zoneRect.xPx;
+      // Автоскролл: тикер стартует на активацию драга (включён с Т2б,
+      // ADR-0009 §2).
       startAutoscrollTicker();
     },
-    [scrollYShared, previewY, insertLineY, insertLineVisible, startAutoscrollTicker],
+    [scrollYShared, previewY, previewX, startAutoscrollTicker],
   );
 
   const handleRibbonDragMove = useCallback(
@@ -571,77 +608,71 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
         return;
       }
       // Точка жеста — вьюпорт (находка 1б): у неподвижного пальца
-      // инвариантна, тикер читает её без пересчётов.
+      // инвариантна; тикер автоскролла читает её без пересчётов.
       pointerViewportYRef.current = point.yPx - scrollYShared.value;
-      previewY.value = point.yPx - current.grabOffsetPx;
-      if (current.mode === 'move') {
-        // Линия вставки (№36): решение о границе пересчитывается на каждое
-        // движение; промах мимо ленты — линия скрыта. План — из зеркала
-        // (2б): identity колбэка не зависит от мутаций.
-        const decision = resolveRibbonDrop(
-          ribbonGeometryOf(gesturePlanRef.current),
-          current.lineId,
-          point.yPx,
-        );
-        insertLineVisible.value = decision !== null && !decision.isNoOp;
-        if (decision !== null) {
-          insertLineY.value = decision.boundaryYPx;
-        }
-        return;
-      }
-      // Корзина приколочена к вьюпорту (№36): точка документа → вьюпорт.
-      // scrollY — shared value канвы (находка 2а): фактический offset
-      // UI-потока, подсветка корзины не отстаёт от автоскролла.
-      const nextTrashActive = isRibbonTrashHit(point.yPx - scrollYShared.value, trashRect);
-      // Вход в ✕ (ADR-0008): тактильный отклик только на переходе
-      // false→true — удержание пальца внутри корзины не повторяет его.
-      if (!trashActive.value && nextTrashActive) {
-        trashEntered();
-      }
-      trashActive.value = nextTrashActive;
-    },
-    [trashRect, previewY, insertLineY, insertLineVisible, trashActive, scrollYShared],
-  );
-
-  const handleRibbonDragEnd = useCallback(
-    (point: HitTestPoint) => {
-      const current = dragRef.current;
-      stopRibbonDrag();
-      if (current === null) {
-        return;
-      }
-      if (current.mode === 'delete') {
-        // Удаление — только попаданием в корзину (№36); мимо — строка
-        // возвращается без мутации (история и карман не пишутся, №25/№26).
-        // Восстановление — только «Отменить» (№25); глубина ≤ 3 держит
-        // контроллер (MAX_HISTORY_DEPTH).
-        // scrollY — shared value канвы (находка 2а): на drop читаем
-        // фактический offset UI-потока — последний JS-отчёт onScroll мог
-        // отстать от активного автоскролла, и граница зоны «съехала» бы.
-        if (isRibbonTrashHit(point.yPx - scrollYShared.value, trashRect)) {
-          dispatchIntent({ type: 'delete-line', lineId: current.lineId });
-        }
-        return;
-      }
-      // Drop переноса (№36): ровно один интент move-line на жест; промах
-      // мимо ленты и дроп «на месте» — без мутации вовсе. План — из зеркала
-      // (2б): identity колбэка не зависит от мутаций.
-      const decision = resolveRibbonDrop(
+      // Превью следует за пальцем по X и Y (Т2, ревизия 2): y — от верха
+      // рамки, x — от левого края рамки с клампом в пределах документа
+      // (§5.6 плана Т2).
+      previewY.value = point.yPx - current.grabOffsetY;
+      previewX.value = Math.min(
+        Math.max(0, point.xPx - current.grabOffsetX),
+        Math.max(0, widthPx - current.zoneRect.widthPx),
+      );
+      // Линия вставки — стык-цель drop'а (Т2б): чистый резолвер по таблицам
+      // рядов плана (№14, план не мутируется), результат — shared values
+      // оверлея (№11: JS-работа на движение — арифметика по таблицам, без
+      // ре-рендеров React). Промах и «drop на себя» — линия скрыта.
+      const decision = resolveMoveContainerTarget(
         ribbonGeometryOf(gesturePlanRef.current),
-        current.lineId,
+        {
+          lineId: current.lineId,
+          systemOrdinal: current.isTextRow ? null : current.zoneOrdinal,
+        },
         point.yPx,
       );
-      if (decision === null || decision.isNoOp) {
-        return;
-      }
-      dispatchIntent({
-        type: 'move-line',
-        lineId: current.lineId,
-        toPosition: decision.toPosition,
-      });
+      insertLineVisible.value = decision !== null && !decision.isNoOp;
+      insertLineY.value = decision === null ? 0 : decision.boundaryYPx;
     },
-    [dispatchIntent, trashRect, stopRibbonDrag, scrollYShared],
+    [previewY, previewX, scrollYShared, insertLineVisible, insertLineY, widthPx],
   );
+
+  const handleRibbonDragEnd = useCallback(() => {
+    // Drop контейнера (Т2б, вариант А): один жест = ровно один интент
+    // move-container или ничего. Решение — тот же чистый резолвер, что
+    // вёл линию вставки (№36: решения в ribbon-gestures, не в клее);
+    // промах мимо ленты и «drop на себя» — тихая отмена без мутации
+    // (история и карман не пишутся), как и весь драг Т2.
+    const current = dragRef.current;
+    if (current !== null) {
+      const decision = resolveMoveContainerTarget(
+        ribbonGeometryOf(gesturePlanRef.current),
+        {
+          lineId: current.lineId,
+          systemOrdinal: current.isTextRow ? null : current.zoneOrdinal,
+        },
+        pointerViewportYRef.current + scrollYShared.value,
+      );
+      if (decision !== null && !decision.isNoOp) {
+        const applied = dispatchIntent({
+          type: 'move-container',
+          containerRef: {
+            lineId: current.lineId,
+            systemOrdinal: current.isTextRow ? null : current.zoneOrdinal,
+          },
+          targetRef: decision.targetRef,
+          targetWidthChars: targetWidthChars,
+        });
+        // Хаптика успешного drop'а (Т2б §6-S5): Light, только когда мутация
+        // реально применена (ADR-0008: Light на захвате и на drop'е) — тихая
+        // отмена конвейера (страховки контроллера, отказ runMutation) не
+        // вибрирует.
+        if (applied) {
+          rowDropped();
+        }
+      }
+    }
+    stopRibbonDrag();
+  }, [stopRibbonDrag, dispatchIntent, targetWidthChars, insertLineVisible, insertLineY]);
 
   const handleRibbonDragCancel = useCallback(() => {
     // Жест отнят системой: строка возвращается, мутации нет (№36).
@@ -653,29 +684,39 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
 
   // Мутация посреди drag'а (ревью этапа 6, находка 2б): вторым пальцем
   // (undo, меню колонки — сами обработчики теперь стабильны, канва жест
-  // не пересобирает) строки реиндексируются — захваченные rowIndex/rowTopPx
-  // устаревают, превью показывает чужую строку. Геометрия drag'а выводится
-  // заново по стабильному lineId; строку убрали (undo) — drag останавливается
-  // без мутации, как при отмене жеста.
+  // не пересобирает) строки реиндексируются — захваченные rowIndex/zoneRect
+  // устаревают, превью показывает чужой контент. Геометрия drag'а выводится
+  // заново по стабильному lineId и порядковому номеру рамки; строку убрали
+  // (undo) или её рамки не нашлось — drag останавливается без мутации, как
+  // при отмене жеста (Т2: мутаций у драга нет).
   useEffect(() => {
     const current = dragRef.current;
     if (current === null) {
       return;
     }
-    const rowIndex = gesturePlan.rowLineIds.indexOf(current.lineId);
+    const rowIndex = rowIndexForFrameZone(gesturePlan, current.lineId);
     if (rowIndex === -1) {
       stopRibbonDrag();
       return;
     }
-    const rowTopPx = gesturePlan.rowOffsetsPx[rowIndex];
-    if (rowIndex === current.rowIndex && rowTopPx === current.rowTopPx) {
+    const zoneRect = frameZonesOfRow(gesturePlan, rowIndex)[current.zoneOrdinal]?.rect;
+    if (zoneRect === undefined) {
+      stopRibbonDrag();
+      return;
+    }
+    if (
+      rowIndex === current.rowIndex &&
+      zoneRect.xPx === current.zoneRect.xPx &&
+      zoneRect.yPx === current.zoneRect.yPx &&
+      zoneRect.widthPx === current.zoneRect.widthPx &&
+      zoneRect.heightPx === current.zoneRect.heightPx
+    ) {
       return;
     }
     const next: RibbonDragState = {
       ...current,
       rowIndex,
-      rowTopPx,
-      rowHeightPx: gesturePlan.rowOffsetsPx[rowIndex + 1] - rowTopPx,
+      zoneRect,
     };
     dragRef.current = next;
     setDrag(next);
@@ -863,10 +904,10 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     return result.ok ? result.value : state.notebook;
   }, [resizePreview, state.notebook]);
 
-  // Превью захваченной строки (№36): срез плана по одной строке без меток
-  // ручек текст-строк → картинка (dragPreviewSliceOfPlan: при захвате поверх
-  // рисуется полноширинная полоска экрана — метка в превью была бы дублем);
-  // строится только пока drag активен.
+  // Превью захваченного контейнера (Т2, №36): срез плана по строке-владельцу
+  // → картинка; отсечение до содержимого контейнера делает оверлей (размеры
+  // канвы = rect зоны рамки, Group translate(−x, −y)). Строится только пока
+  // drag активен.
   const dragPreviewPlan = useMemo(
     () => (drag === null ? null : dragPreviewSliceOfPlan(gesturePlan, drag.rowIndex)),
     [gesturePlan, drag],
@@ -874,13 +915,6 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
   const dragPreviewPicture = useMemo(
     () => (dragPreviewPlan === null ? null : buildNotebookPicture(dragPreviewPlan, fonts)),
     [dragPreviewPlan, fonts],
-  );
-  // Ширина ручки-полоски текст-строки (№36): hit-зона ручки плана — левый
-  // резерв (метки строя, №2), но не уже MIN_ROW_HANDLE_WIDTH_PX; полоска
-  // рисуется ровно по зоне (формула — та же точка, что у плана).
-  const stripWidthPx = Math.max(
-    tuningLabelMarginPx(state.notebook, canvasTheme, advancePx, tuningLabelAdvancePx),
-    MIN_ROW_HANDLE_WIDTH_PX,
   );
 
   // ─── Актуальные данные выделенной цели ────────────────────────────────
@@ -948,7 +982,7 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     [],
   );
 
-  // ─── Лонг-тап канвы (№36, №27) ─────────────────────────────────────────
+  // ─── Лонг-тап канвы (№36, №27; захват — Т2) ────────────────────────────
 
   const handleLongPress = useCallback(
     (event: LongPressEvent) => {
@@ -957,28 +991,30 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
         return;
       }
       if (dragRef.current !== null || resizeDragRef.current !== null) {
-        // Активный drag строки (№36; 4-й тур ревью этапа 6, находка 1) или
+        // Активный drag захвата (Т2; 4-й тур ревью этапа 6, находка 1) или
         // драг размера ребра (Т2а S7): лонг-тап вторым пальцем посреди
-        // живого жеста не открывает модалку/меню поверх него.
+        // живого жеста не открывает модалку поверх него.
         return;
       }
-      if (event.handleLineId !== null) {
-        // Лонг-тап на ручке строки (№36) — постановка drag'а в режим корзины:
-        // первым смещением пальца активируется пан-жест drag'а канвы
-        // ('delete'); модалка текст-строки не открывается. Лонг-тап с
-        // отпуском без движения — тоже без мутации (drag не начался).
-        // Арминг корзины (ADR-0008): Medium на распознанном лонг-тапе по
-        // ручке; ранние возвраты выше (чтение №40, активный drag) — без
-        // вибрации.
-        trashArmed();
-        return;
-      }
-      if (hitTestRowBandFrame(gesturePlanRef.current, event.point) !== null) {
-        // Лонг-тап в рамке контейнера (Т2а, этап 7, шаг S1): действие — на
-        // ОТПУСКАНИИ без движения (onLongPressRelease), на активации ничего:
-        // судьба жеста — «меню или захват Т2» — решается наличием движения,
-        // известным только к отпусканию. Ручка обслужена выше: её лонг-тап
-        // армит корзину — приоритет drag-жеста строки (№36).
+      if (event.frameZone !== null) {
+        // Лонг-тап в рамке контейнера (Т2, ревизия 4 — гибрид, решение
+        // автора 2026-12-25): жест армит захват на канве и ОТКРЫВАЕТ меню
+        // строки, привязанное к рамке. Дальше решает палец: движение за
+        // порог прячет меню (если успело открыться) и активирует драг
+        // (handleRibbonDragStart — вибрация захвата в момент АКТИВАЦИИ),
+        // отпуск без движения оставляет меню открытым. Пикер типов строки
+        // новый жест вытесняет (№36). Зона приходит из плана канвы,
+        // собранного той же точкой buildFullDrawPlan из той же модели, —
+        // валидация не нужна (§5.4).
+        setPickerVisible(false);
+        setLineMenuFrame({
+          kind: 'rowBandFrame',
+          lineId: event.frameZone.lineId,
+          xPx: event.frameZone.rect.xPx,
+          yPx: event.frameZone.rect.yPx,
+          widthPx: event.frameZone.rect.widthPx,
+          heightPx: event.frameZone.rect.heightPx,
+        });
         return;
       }
       if (event.hit !== null) {
@@ -1004,43 +1040,16 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     [isEdit],
   );
 
-  // ─── Меню строки-контейнера (Т2а, этап 7, шаг S1) ──────────────────────
+  // ─── Меню строки-контейнера (Т2а; вход — лонг-тап в рамке, ревизия 4) ──
 
   /**
-   * Отпускание лонг-тапа без движения (Т2а S1): точка в рамке контейнера —
-   * открыть меню строки; движение событие не доставляет вовсе (канва
-   * фильтрует — резерв захвата Т2). Гейты зеркалят handleLongPress:
-   * чтение (№40), активный drag (№36), открытая модалка текста (2-й тур
-   * ревью этапа 6, находка 3а — часть жестов доезжает до канвы до фокуса
-   * окна модалки на Android).
+   * Вход в меню строк вернулся в жест (ревизия 4 плана Т2, гибрид, решение
+   * автора 2026-12-25): лонг-тап в рамке открывает LineMenu сразу
+   * (handleLongPress), движение пальца прячет его и активирует драг, отпуск
+   * без движения оставляет меню открытым. Ревизия 3 (2026-12-22) удаляла
+   * вход из жеста целиком — гибрид возвращает и меню, и захват одним
+   * жестом. Механика меню (состояние, пункты, закрытие) не менялась.
    */
-  const handleLongPressRelease = useCallback(
-    (event: LongPressEvent) => {
-      if (!isEdit) {
-        return;
-      }
-      if (dragRef.current !== null || resizeDragRef.current !== null) {
-        return;
-      }
-      if (textDraftRef.current !== null || textEditRef.current !== null) {
-        return;
-      }
-      const frame = hitTestRowBandFrame(gesturePlanRef.current, event.point);
-      if (frame === null) {
-        // Отпускание мимо рамок — ввод текст-строки уже открыт на АКТИВАЦИИ
-        // (handleLongPress); здесь делать нечего.
-        return;
-      }
-      // Новый жест вытесняет открытый пикер типов строки (№36).
-      setPickerVisible(false);
-      // Лонг-тап по рамке — всегда меню (правка автора 2026-12-05: первый
-      // лонг-тап открывает меню сразу; прежняя развилка «невыделенная —
-      // выделить, выделенная — меню» снята). Накопление выделения — только
-      // пункт «Выделить» меню (Т2а S2); стейт и выделение жест не трогает.
-      setLineMenuFrame(frame);
-    },
-    [isEdit],
-  );
 
   /**
    * Нажатие пункта меню строки (Т2а): «Выделить» (S2) выделяет текущую строку
@@ -1399,6 +1408,41 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
     dispatchIntent(resolveDeletionIntent(selection, line));
   }, [dispatchIntent]);
 
+  // ─── «Копировать»/«Заменить» диапазона (ТЗ-7 §Т6, З3 = Т6) ─────────────
+
+  // Кнопки ставит режимное меню (Т5); цель — текущий диапазон (№36):
+  // экран только резолвит цель по id и шлёт готовый интент. Содержимое
+  // буфера живёт в состоянии редактора (state.clipboard) — его кладёт
+  // конвейер на copy-columns и читает на replace-columns; тип-гейтинг
+  // «Заменить» держат и меню (columnMenuShowsReplace), и контроллер.
+  const handleCopyColumns = useCallback(() => {
+    const selection = stateRef.current.selection;
+    if (selection === null || selection.kind !== 'column-range') {
+      // Кнопка видна только при выделенном диапазоне (Т5) — страховка от
+      // гонки «меню отрисовано, выделение уже стёрто санитизацией».
+      return;
+    }
+    dispatchIntent({
+      type: 'copy-columns',
+      lineId: selection.lineId,
+      columnIds: selection.columnIds,
+    });
+  }, [dispatchIntent]);
+
+  const handleReplaceColumns = useCallback(() => {
+    const selection = stateRef.current.selection;
+    if (selection === null || selection.kind !== 'column-range') {
+      // Та же страховка, что у «Копировать»; замена стирает диапазон —
+      // клоны носят свежие id, санитизация гасит выделение (№36).
+      return;
+    }
+    dispatchIntent({
+      type: 'replace-columns',
+      lineId: selection.lineId,
+      columnIds: selection.columnIds,
+    });
+  }, [dispatchIntent]);
+
   /** «Править текст» (№27, №35; 6а/2b ревью ST-5): модалка с выбранным текстом. */
   const handleEditColumnText = useCallback(
     (index: number) => {
@@ -1641,10 +1685,9 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
       )}
 
       {/* Канва (№23): тап → hit-тест → выделение и панель; лонг-тап —
-          пустое место → текст-строка в месте нажатия, ручка → drag в
-          корзину (№36); drag вдоль строки — выделение-диапазон (№36, путь 2);
-          drag за ручку — перенос строки (№36). Обёртка — вьюпорт скролла:
-          от неё считаются автоскролл drag'а и позиция корзины. */}
+          пустое место → текст-строка в месте нажатия, рамка → захват
+          контейнера (Т2); drag вдоль строки — выделение-диапазон (№36, путь 2).
+          Обёртка — вьюпорт скролла: от неё считается автоскролл (Т2б). */}
       <View style={styles.canvasArea} onLayout={handleCanvasAreaLayout}>
         <NotebookCanvas
           // Превью размера (A6): с активным драгом ребра канва рисует модель
@@ -1655,7 +1698,6 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
           selection={canvasSelection}
           onTap={handleTap}
           onLongPress={handleLongPress}
-          onLongPressRelease={handleLongPressRelease}
           // Selection-drag — как ribbonDrag (№40, 4а ревью этапа 6): только
           // в правке — в чтении распознаватель не собирается вовсе.
           onSelectionDragStart={isEdit ? handleSelectionDragStart : undefined}
@@ -1663,21 +1705,24 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
           onSelectionDragEnd={isEdit ? handleSelectionDragEnd : undefined}
           ribbonDrag={ribbonDrag}
           resizeEdgeDrag={resizeEdgeDrag}
+          // Оригинал захваченного контейнера (ТЗ этапа 7 Т3): пока drag
+          // активен, канва выбрасывает его из среза окна — в документе
+          // только плавающее превью (состояние drag — JS-зеркало shared
+          // value жеста; любой отпуск/отмена очищают drag → отрисовка
+          // восстанавливается без ре-лейаута).
+          hiddenLineId={drag?.lineId ?? null}
           scrollYShared={scrollYShared}
           scrollApiRef={scrollApiRef}
         >
-          {/* Оверлей drag'а (№36): слой документа внутри скролла канвы.
+          {/* Оверлей drag'а (Т2, №36): слой документа внутри скролла канвы.
               Пропсы — плоские примитивы (находка 4а): memo сравнивает
               shallow и реально отсекает ре-рендеры экрана. */}
           {drag !== null && (
             <RibbonDragOverlay
-              mode={drag.mode}
-              rowTopPx={drag.rowTopPx}
-              rowHeightPx={drag.rowHeightPx}
-              isTextRow={drag.isTextRow}
-              stripWidthPx={stripWidthPx}
+              zoneRect={drag.zoneRect}
               widthPx={widthPx}
               picture={dragPreviewPicture}
+              previewX={previewX}
               previewY={previewY}
               insertLineY={insertLineY}
               insertLineVisible={insertLineVisible}
@@ -1703,11 +1748,6 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
             />
           )}
         </NotebookCanvas>
-        {/* Корзина (№36): приколочена к нижнему краю вьюпорта, видима
-            во время drag'а в режиме корзины. */}
-        {drag !== null && drag.mode === 'delete' && trashRect !== null && (
-          <RibbonTrashOverlay rect={trashRect} active={trashActive} />
-        )}
       </View>
 
       {/* Нижние панели — только в правке (№40). */}
@@ -1728,11 +1768,21 @@ export function EditorScreen({ notebook, initialMode, widthPx, idGen }: EditorSc
               hasTexts={selectedTexts.length > 0}
               texts={selectedTexts.map((tx) => ({ id: tx.id, text: tx.text }))}
               hasRangeSelection={state.selection?.kind === 'column-range'}
+              // Режим меню (Т5): диапазон 2+ колонок — режимное меню
+              // «Удалить»/«Копировать»/«Заменить»; точечное и диапазон из
+              // одной колонки (drag только начался) — прежнее меню.
+              mode={resolveColumnMenuMode(state.selection)}
+              // Буфер сессии (ТЗ-7 §Т6): «Заменить» видна только с
+              // совместимым таб-фрагментом (columnMenuShowsReplace);
+              // кладёт его интент copy-columns (З3).
+              clipboard={state.clipboard}
               onInsertLeft={() => handleColumnAction({ type: 'insert-column', side: 'left' })}
               onInsertRight={() => handleColumnAction({ type: 'insert-column', side: 'right' })}
               onClear={() => handleColumnAction({ type: 'clear-column' })}
               onDelete={() => handleColumnAction({ type: 'delete-column' })}
               onDeleteSelected={handleDeleteSelected}
+              onCopy={handleCopyColumns}
+              onReplace={handleReplaceColumns}
               onAddText={handleAddText}
               onEditText={handleEditColumnText}
               onRemoveBarline={handleRemoveBarline}

@@ -6,17 +6,17 @@
 // Сюита живёт на Entry-уровне (components/), потому что собирает все слои
 // сразу: import/no-restricted-paths запрещает кросс-слойные импорты внутри
 // src/** (зоны R2/R3), Entry-клей вправе видеть их все (ADR-0006/0007).
-// Скролл-окно №28: срез сокращает примитивы и ручки, полная высота и таблицы
-// строк сохраняются; drag обоих типов — ровно одна мутация move-line;
-// корзина — один delete-line, возврат только «Отменить»; «Удалить выбранное»
-// — такт каскадом №19 с целыми соседями / вся строка deleteLine; позиционная
-// вставка лонг-тапа — между соседними строками.
+// Скролл-окно №28: срез сокращает примитивы и зоны захвата, полная высота и
+// таблицы строк сохраняются; чистые резолверы drag'а/вставки остаются
+// зелёными (move-line — Т2б); «Удалить выбранное» — такт каскадом №19 с
+// целыми соседями / вся строка deleteLine; позиционная вставка лонг-тапа —
+// между соседними строками. Корзина drag'а упразднена Т2 (этап 7): её блок
+// (г) удалён — каскад delete-line покрыт тестами контроллера и пути меню.
 
 import { applyIntent, initialEditorState } from '../../../src/application/editing/controller';
 import {
-  isRibbonTrashHit,
   resolveDeletionIntent,
-  resolveRibbonDrop,
+  resolveMoveContainerTarget,
   resolveRibbonInsertPosition,
 } from '../../../src/application/editing/ribbon-gestures';
 import type { RibbonGeometry } from '../../../src/application/editing/ribbon-gestures';
@@ -83,7 +83,11 @@ function buildPlan(notebook: Notebook): NotebookDrawPlan {
 
 /** Геометрия жестов — таблицы строк полного плана (№28, вход ribbon-gestures). */
 function geometryOf(plan: NotebookDrawPlan): RibbonGeometry {
-  return { rowOffsetsPx: plan.rowOffsetsPx, rowLineIds: plan.rowLineIds };
+  return {
+    rowOffsetsPx: plan.rowOffsetsPx,
+    rowLineIds: plan.rowLineIds,
+    rowMemberIds: plan.rowMemberIds,
+  };
 }
 
 /** Фиктивный карман: считает записи (эффект №26, контракт PocketWriter). */
@@ -142,12 +146,15 @@ describe('(а) длинный документ ниже лимита текст�
     expect(JSON.stringify(second.primitives)).toBe(JSON.stringify(first.primitives));
     expect(first.primitives.length).toBeGreaterThan(0);
     expect(first.rowLineIds.length).toBe(LONG_DOCUMENT_ROW_COUNT);
-    // Инвариант ручек (§5 ТЗ): зона на каждую систему таб-строки + одна на
-    // текст-строку. Таб-строки фикстуры короткие — по одной системе, поэтому
-    // счётчик совпадает с числом строк; пин — инвариант, не совпадение.
-    const tabSystems = first.rowHandles.filter((handle) => handle.kind === 'tab').length;
+    // Инвариант зон захвата (Т2, §5 плана Т2): зона на каждую рамку — на
+    // каждую систему таб-строки + на каждого члена полосы текст-строк.
+    // Таб-строки фикстуры короткие — по одной системе; полосы — одиночки,
+    // поэтому счётчик совпадает с числом строк; пин — инвариант, не
+    // совпадение. Зоны многосистемной таб-строки несут один lineId —
+    // у фикстуры это вырождено в «зон столько же, сколько строк».
+    const tabSystems = LONG_DOCUMENT_TAB_ROW_COUNT;
     const textLines = LONG_DOCUMENT_ROW_COUNT - LONG_DOCUMENT_TAB_ROW_COUNT;
-    expect(first.rowHandles.length).toBe(tabSystems + textLines);
+    expect(first.rowFrameZones.length).toBe(tabSystems + textLines);
   });
 
   it('(а) длинный документ: после доращивания зон (Т1 №2) высота × density 2.0 выше лимита — предупреждение выставлено, окно (№28) держит канву в лимите', () => {
@@ -175,7 +182,7 @@ describe('(а) длинный документ ниже лимита текст�
 // ─── (б) Скролл-окно: срез сокращает примитивы — плавность (№28) ────────────
 
 describe('(б) скролл-окно режет примитивы, документ цел (№28)', () => {
-  it('окно середины документа: примитивы и ручки срезаны, высота и таблицы полные', () => {
+  it('окно середины документа: примитивы и зоны захвата срезаны, высота и таблицы полные', () => {
     const { notebook } = buildDocument();
     const plan = buildPlan(notebook);
     const rowOffsets = plan.rowOffsetsPx;
@@ -187,15 +194,25 @@ describe('(б) скролл-окно режет примитивы, докуме
     });
     const sliced = applyDrawWindow(plan, window);
 
-    // Срез реально уменьшает кадр: примитивов и ручек в окне меньше, чем в
-    // полном плане (плавность скролла — стоимость кадра ограничена окном).
+    // Срез реально уменьшает кадр: примитивов и зон захвата в окне меньше,
+    // чем в полном плане (плавность скролла — стоимость кадра ограничена
+    // окном).
     expect(sliced.primitives.length).toBeLessThan(plan.primitives.length);
-    expect(sliced.rowHandles.length).toBeLessThan(plan.rowHandles.length);
-    // Срез ручек точен (§5 ТЗ): ровно все зоны строк окна — по одной на
-    // систему каждой попавшей таб-строки и по одной на текст-строку.
-    const visibleLineIds = new Set(sliced.rowLineIds.slice(window.firstRow, window.lastRow + 1));
-    expect(sliced.rowHandles).toEqual(
-      plan.rowHandles.filter((handle) => visibleLineIds.has(handle.lineId)),
+    expect(sliced.rowFrameZones.length).toBeLessThan(plan.rowFrameZones.length);
+    // Срез зон точен (Т2): ровно все зоны строк окна — по одной на систему
+    // каждой попавшей таб-строки и по одной на каждого члена полосы.
+    const visibleLineIds = new Set<string>();
+    for (let index = window.firstRow; index <= window.lastRow; index += 1) {
+      const rowId = plan.rowLineIds[index];
+      if (rowId !== undefined) {
+        visibleLineIds.add(rowId);
+      }
+      for (const memberId of plan.rowMemberIds[index] ?? []) {
+        visibleLineIds.add(memberId);
+      }
+    }
+    expect(sliced.rowFrameZones).toEqual(
+      plan.rowFrameZones.filter((zone) => visibleLineIds.has(zone.lineId)),
     );
     // Канва и геометрия жестов остаются полными (decision 4 ADR-0005, №28).
     expect(sliced.heightPx).toBe(plan.heightPx);
@@ -205,17 +222,24 @@ describe('(б) скролл-окно режет примитивы, докуме
   });
 });
 
-// ─── (в) Drag строк обоих типов — ровно одна мутация (№36) ──────────────────
+// ─── (в) Drag контейнера — реструктуризация строк (Т2б, вариант А) ──────────
 
-describe('(в) drag строк: одна мутация, undo возвращает (№36)', () => {
-  it('таб-строка переносится вниз — один move-line, один undo, один карман', () => {
+describe('(в) drag контейнера: одна мутация, undo возвращает (Т2б §9)', () => {
+  it('таб-контейнер (система 0 = вся строка) переносится вниз — move-container, один undo, один карман', () => {
     const { gen, notebook } = buildDocument();
     const plan = buildPlan(notebook);
     const geometry = geometryOf(plan);
-    const draggedId = notebook.lines[1].id; // первая таб-строка
-    // Нижняя половина строки 4 — зазор после неё (пост-удалённая нумерация).
-    const dropY = (plan.rowOffsetsPx[4] + plan.rowOffsetsPx[5]) / 2;
-    const decision = resolveRibbonDrop(geometry, draggedId, dropY);
+    // Первая таб-строка фикстуры — одна система: контейнер = вся строка
+    // (k = 0), контроллер сводит перемещение к тривиальному moveLine (№36).
+    const draggedId = notebook.lines[1].id;
+    // Нижняя половина ряда 4 — стык перед рядом 5 (пост-контейнерные стыки —
+    // чистый резолвер move-container, №36 правило полстроки).
+    const rowH = plan.rowOffsetsPx[5] - plan.rowOffsetsPx[4];
+    const decision = resolveMoveContainerTarget(
+      geometry,
+      { lineId: draggedId, systemOrdinal: 0 },
+      plan.rowOffsetsPx[4] + rowH * 0.75,
+    );
     if (decision === null || decision.isNoOp) {
       throw new Error('ожидали drop с мутацией');
     }
@@ -224,12 +248,17 @@ describe('(в) drag строк: одна мутация, undo возвращае
     let state = initialEditorState(notebook, 'edit');
     state = apply(
       state,
-      { type: 'move-line', lineId: draggedId, toPosition: decision.toPosition },
+      {
+        type: 'move-container',
+        containerRef: { lineId: draggedId, systemOrdinal: 0 },
+        targetRef: decision.targetRef,
+        targetWidthChars: LAYOUT_WIDTH_CHARS,
+      },
       gen,
       pocket,
     );
 
-    expect(lineIds(state.notebook)[decision.toPosition]).toBe(draggedId);
+    expect(lineIds(state.notebook)[decision.boundaryRowIndex - 1]).toBe(draggedId);
     expect(state.history.undo.length).toBe(1); // ровно один шаг истории (№25)
     expect(pocket.writes.length).toBe(1); // ровно одна запись кармана (№26)
 
@@ -237,82 +266,81 @@ describe('(в) drag строк: одна мутация, undo возвращае
     expect(lineIds(state.notebook)).toEqual(lineIds(notebook));
   });
 
-  it('текст-строка переносится вверх — одна мутация, undo возвращает (№36)', () => {
+  it('текст-контейнер (член полосы-одиночки) переносится вверх — одна мутация, undo возвращает', () => {
     const { gen, notebook } = buildDocument();
     const plan = buildPlan(notebook);
     const geometry = geometryOf(plan);
-    // Строка 4 — полоса из одной текст-строки (Т2а A1): план несёт id члена
-    // полосы (адаптация чтения S4), модель адресует move-line по id полосы.
+    // Ряд 4 — полоса из одной текст-строки (Т2а A1): контейнер адресуется
+    // id ЧЛЕНА (systemOrdinal = null), контроллер переставляет полосу (Т2б §5).
     const band = notebook.lines[4];
     if (band === undefined || band.kind !== 'text-band' || band.lines[0] === undefined) {
       throw new Error('фикстура сломана: строка 4 не полоса');
     }
-    const draggedId = band.id; // текст-строка под первой таб-строкой
-    // Драг адресует РЯД (Т2а: ряд полосы — одна ячейка, rowLineIds/ручки
-    // несут id полосы); move-line понимает id полосы напрямую.
+    const draggedId = band.lines[0].id;
+    // Верхняя половина ряда 1 — стык перед первой таб-строкой.
     const rowH = plan.rowOffsetsPx[2] - plan.rowOffsetsPx[1];
-    const decision = resolveRibbonDrop(geometry, draggedId, plan.rowOffsetsPx[1] + rowH * 0.25);
-    if (decision === null) {
-      throw new Error('ожидали drop внутри ленты');
+    const decision = resolveMoveContainerTarget(
+      geometry,
+      { lineId: draggedId, systemOrdinal: null },
+      plan.rowOffsetsPx[1] + rowH * 0.25,
+    );
+    if (decision === null || decision.isNoOp) {
+      throw new Error('ожидали drop с мутацией');
     }
-    expect(decision.toPosition).toBe(1);
+    expect(decision.boundaryRowIndex).toBe(1);
 
     const pocket = makePocket();
     let state = initialEditorState(notebook, 'edit');
     state = apply(
       state,
-      { type: 'move-line', lineId: draggedId, toPosition: decision.toPosition },
+      {
+        type: 'move-container',
+        containerRef: { lineId: draggedId, systemOrdinal: null },
+        targetRef: decision.targetRef,
+        targetWidthChars: LAYOUT_WIDTH_CHARS,
+      },
       gen,
       pocket,
     );
 
-    expect(lineIds(state.notebook)[1]).toBe(draggedId);
+    expect(lineIds(state.notebook)[1]).toBe(band.id);
     expect(state.history.undo.length).toBe(1);
     state = apply(state, { type: 'undo' }, gen, pocket);
     expect(lineIds(state.notebook)).toEqual(lineIds(notebook));
   });
 
-  it('drop в свою полосу — no-op, промах — null: мутаций нет (№36)', () => {
+  it('drop на себя — no-op, промах мимо ленты — null: мутаций нет (Т2б §9.3)', () => {
     const { notebook } = buildDocument();
     const plan = buildPlan(notebook);
     const geometry = geometryOf(plan);
     const draggedId = notebook.lines[1].id;
-    const ownMidY = (plan.rowOffsetsPx[1] + plan.rowOffsetsPx[2]) / 2;
-    expect(resolveRibbonDrop(geometry, draggedId, ownMidY)?.isNoOp).toBe(true);
-    expect(resolveRibbonDrop(geometry, draggedId, plan.heightPx + 50)).toBeNull();
-    expect(resolveRibbonDrop(geometry, draggedId, 5)).toBeNull();
-  });
-});
-
-// ─── (г) Корзина: один delete-line, возврат только «Отменить» (№36, №25) ────
-
-describe('(г) корзина: каскад delete-line, восстановление — «Отменить»', () => {
-  const TRASH_RECT = { xPx: 0, yPx: 700, widthPx: WIDTH_PX, heightPx: 100 };
-
-  it('зона корзины: попадание по вертикали внутри прямоугольника (№36)', () => {
-    expect(isRibbonTrashHit(750, TRASH_RECT)).toBe(true);
-    expect(isRibbonTrashHit(699, TRASH_RECT)).toBe(false);
-    expect(isRibbonTrashHit(750, null)).toBe(false);
-  });
-
-  it('drop в корзину: строка ушла с каскадом, undo возвращает целиком (№19)', () => {
-    const { gen, notebook } = buildDocument();
-    const victimId = notebook.lines[3].id; // таб-строка с колонками и нотами
-    const before = lineIds(notebook);
-    const beforeLine = JSON.stringify(tabLineOf(notebook, victimId));
-
-    const pocket = makePocket();
-    let state = initialEditorState(notebook, 'edit');
-    state = apply(state, { type: 'delete-line', lineId: victimId }, gen, pocket);
-
-    expect(lineIds(state.notebook)).not.toContain(victimId);
-    expect(state.notebook.lines.length).toBe(LONG_DOCUMENT_ROW_COUNT - 1);
-    expect(state.history.undo.length).toBe(1);
-    expect(pocket.writes.length).toBe(1);
-
-    state = apply(state, { type: 'undo' }, gen, pocket);
-    expect(lineIds(state.notebook)).toEqual(before);
-    expect(JSON.stringify(tabLineOf(state.notebook, victimId))).toBe(beforeLine);
+    // Стык над собственным рядом и под ним — «на себя»: порядок рядов тот же.
+    const rowH = plan.rowOffsetsPx[2] - plan.rowOffsetsPx[1];
+    expect(
+      resolveMoveContainerTarget(
+        geometry,
+        { lineId: draggedId, systemOrdinal: 0 },
+        plan.rowOffsetsPx[1] + rowH * 0.25,
+      )?.isNoOp,
+    ).toBe(true);
+    expect(
+      resolveMoveContainerTarget(
+        geometry,
+        { lineId: draggedId, systemOrdinal: 0 },
+        plan.rowOffsetsPx[1] + rowH * 0.75,
+      )?.isNoOp,
+    ).toBe(true);
+    // Промах: хвост бумаги и верхнее поле документа.
+    expect(
+      resolveMoveContainerTarget(
+        geometry,
+        { lineId: draggedId, systemOrdinal: 0 },
+        plan.heightPx + 50,
+      ),
+    ).toBeNull();
+    expect(
+      resolveMoveContainerTarget(geometry, { lineId: draggedId, systemOrdinal: 0 }, 5),
+    ).toBeNull();
   });
 });
 

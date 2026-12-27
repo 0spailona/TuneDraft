@@ -33,6 +33,7 @@ import {
   MIN_TEXT_LINE_LENGTH,
 } from './types';
 import { type IdGenerator } from './ids';
+import { layoutTabLine } from '../layout-engine';
 
 // ─── Конструкторы результата ────────────────────────────────────────────────
 
@@ -365,6 +366,91 @@ export function moveLine(
   return ok({ ...notebook, lines });
 }
 
+/**
+ * Отрезает от таб-строки хвост систем начиная с systemOrdinal (Т2б, вариант А):
+ * голова (системы 0..ordinal-1) хранит id строки, хвост (системы ordinal..n)
+ * становится самостоятельной таб-строкой со свежим id (№19) и вставляется
+ * сразу после головы — контракт для контроллера: хвост живёт на позиции
+ * index+1. Тексты колонок едут со своими колонками (№24: привязка по
+ * columnId, №19), строй копируется.
+ *
+ * Границы систем резолвит тот же проход MEASURE→WRAP, что и рендер
+ * (layoutTabLine на переданной целевой ширине, №14/№23): разрез по началу
+ * системы всегда проходит по границе такта (№18) — система с номером ≥ 1
+ * начинается сразу после черты, закрывшей предыдущую, поэтому разрез
+ * «валиден всегда»; проверка «предыдущая колонка — черта» оставлена
+ * контрактом-страховкой (недостижима на текущем wrap). Невидимые хвостовые
+ * пустые колонки, сокращённые переносом из layout (№20), остаются в хвосте —
+ * повторный перенос обеих частей воспроизводит виденные системы такт-в-такт
+ * («визуально пользователь получил ровно то, что видел при драге»).
+ *
+ * Порядок колонок обеих частей — порядок модели; каждая часть повторно
+ * переносится независимо (№28). Id колонок, нот и текстов не меняются (№19:
+ * каскадная целость); свежий id один — у хвоста (№19, R6).
+ *
+ * Отказы (до gen — id не жгутся, №19): id не живёт в ленте или строка
+ * не таб — line-not-found (единый код findTabLine); targetWidthChars — не целое
+ * > 0, или systemOrdinal вне 1..systems.length-1 (0 — вся строка хвостом,
+ * это тривиальный moveLine; length-1 — единственная система, резать нечего)
+ * — position-out-of-range. Иммутабельно (EXECUTE, data-flow.md).
+ */
+export function splitTabLineAtSystem(
+  notebook: Notebook,
+  lineId: string,
+  systemOrdinal: number,
+  targetWidthChars: number,
+  gen: IdGenerator,
+): ModelResult<Notebook> {
+  const ref = findTabLine(notebook, lineId);
+  if (!ref.ok) {
+    return ref;
+  }
+  const { line, index } = ref.value;
+  if (!Number.isInteger(targetWidthChars) || targetWidthChars <= 0) {
+    return err('invalid-notebook', `целевая ширина ${String(targetWidthChars)} — целое > 0 (Т2б)`);
+  }
+  const systems = layoutTabLine(line, targetWidthChars).systems;
+  if (!Number.isInteger(systemOrdinal) || systemOrdinal < 1 || systemOrdinal >= systems.length) {
+    return err(
+      'position-out-of-range',
+      `система ${String(systemOrdinal)} вне диапазона 1..${String(systems.length - 1)} (Т2б)`,
+    );
+  }
+  const boundaryColumns = systems[systemOrdinal].columns;
+  const boundaryColumnId = boundaryColumns[0]?.columnId;
+  const boundaryIndex =
+    boundaryColumnId === undefined
+      ? -1
+      : line.columns.findIndex((column) => column.id === boundaryColumnId);
+  // Страховка контракта wrap (№18): на текущем переносе недостижимо —
+  // система ≥ 1 всегда не пуста и всегда следует за чертой.
+  if (
+    boundaryColumnId === undefined ||
+    boundaryIndex < 1 ||
+    line.columns[boundaryIndex - 1].kind !== 'barline'
+  ) {
+    return err('invalid-notebook', `строка «${lineId}»: разрез не по границе такта (№18)`);
+  }
+  const headColumns = line.columns.slice(0, boundaryIndex);
+  const tailColumns = line.columns.slice(boundaryIndex);
+  const tailColumnIds = new Set(tailColumns.map((column) => column.id));
+  const head: TabLine = {
+    ...line,
+    columns: headColumns,
+    texts: line.texts.filter((text) => !tailColumnIds.has(text.columnId)),
+  };
+  const tail: TabLine = {
+    kind: 'tab',
+    id: gen('tl-'),
+    columns: tailColumns,
+    tuning: line.tuning,
+    texts: line.texts.filter((text) => tailColumnIds.has(text.columnId)),
+  };
+  const lines = [...notebook.lines];
+  lines.splice(index, 1, head, tail);
+  return ok({ ...notebook, lines });
+}
+
 // ─── Внутренние помощники навигации ─────────────────────────────────────────
 
 interface TabLineRef {
@@ -686,6 +772,134 @@ export function deleteColumn(
   return ok(replaceLine(notebook, ref.lineIndex, line));
 }
 
+// ─── Буфер: замена диапазона колонок (Т6, этап 7) ───────────────────────────
+
+/**
+ * Фрагмент колонок для типизированного буфера (Т6): колонки диапазона
+ * вместе с их текстами, в порядках строки-источника. Внутренние id —
+ * исходные (буфер — снимок, не мутация); свежие id выдаёт replaceColumns
+ * при вставке (№19), поэтому один фрагмент вставляется повторно без
+ * конфликтов. Применение — только через replaceColumns: буфер не мутирует
+ * тетрадь и не пишет карман до него (сессия, не тетрадь — ТЗ-7 §Т6).
+ */
+export interface ColumnsFragment {
+  readonly columns: readonly Column[];
+  readonly texts: readonly ColumnText[];
+}
+
+/**
+ * Снимок колонок диапазона для буфера сессии (Т6: «Копировать») — чтение,
+ * не мутация: тетрадь возвращается не тронутой, gen не принимается вовсе —
+ * снимок носит ИСХОДНЫЕ id колонок, нот и текстов (№19), свежие id клонам
+ * выдаёт replaceColumns при вставке, поэтому один снимок копируется
+ * повторно без конфликтов. Колонки фрагмента — в порядке строки-источника
+ * (независимо от порядка columnIds); тексты — только те, чья columnId живёт
+ * в диапазоне (текст чужой колонки в фрагмент не попадает — вставлять его
+ * потом было бы не на что). Отказы до всякого чтения контента: пустой
+ * список — invalid-notebook; строка не найдена или не таб-строка —
+ * line-not-found (те же коды, что у replaceColumns); колонка диапазона
+ * не найдена в строке — column-not-found.
+ */
+export function captureColumnsFragment(
+  notebook: Notebook,
+  lineId: string,
+  columnIds: readonly string[],
+): ModelResult<ColumnsFragment> {
+  const lineRes = findTabLine(notebook, lineId);
+  if (!lineRes.ok) {
+    return lineRes;
+  }
+  if (columnIds.length === 0) {
+    return err('invalid-notebook', '«Копировать»: список колонок диапазона пуст');
+  }
+  const { line } = lineRes.value;
+  for (const columnId of columnIds) {
+    if (!line.columns.some((c) => c.id === columnId)) {
+      return err('column-not-found', `колонка «${columnId}» не найдена в таб-строке «${lineId}»`);
+    }
+  }
+  const rangeSet = new Set(columnIds);
+  return ok({
+    columns: line.columns.filter((c) => rangeSet.has(c.id)),
+    texts: line.texts.filter((t) => rangeSet.has(t.columnId)),
+  });
+}
+
+/**
+ * Атомарная замена диапазона колонок таб-строки клонами фрагмента (Т6:
+ * «Заменить» — удалить выделенный диапазон и вставить колонки из буфера,
+ * один undo-шаг на конвейере ≤3, №25). Порядок клонов — порядок фрагмента;
+ * блок встаёт на индекс самой левой колонки диапазона. Клоны получают
+ * свежие id ВСЕХ сущностей — колонок, их нот и текстов (validateNotebook
+ * держит глобальную уникальность id, №19), тексты перепривязываются на
+ * новые columnId; тексты фрагмента без своей колонки во фрагменте
+ * отбрасываются (некуда привязать; capture такие не производит).
+ * Тексты заменённого диапазона уходят каскадом (№19).
+ *
+ * Дисциплина отказов: все проверки ДО первых вызовов генератора (№19 —
+ * id не жгутся); на отказе тетрать возвращается той же ссылкой.
+ * Непрерывность диапазона не требуется (цели — явные id, R6): связность
+ * даёт вызывающая сторона (выделение «как в тексте», №36).
+ */
+export function replaceColumns(
+  notebook: Notebook,
+  lineId: string,
+  rangeColumnIds: readonly string[],
+  replacement: ColumnsFragment,
+  gen: IdGenerator,
+): ModelResult<Notebook> {
+  const lineRes = findTabLine(notebook, lineId);
+  if (!lineRes.ok) {
+    return lineRes;
+  }
+  const { line, index: lineIndex } = lineRes.value;
+  if (rangeColumnIds.length === 0) {
+    return err('invalid-notebook', '«Заменить»: список колонок диапазона пуст');
+  }
+  if (replacement.columns.length === 0) {
+    return err('invalid-notebook', '«Заменить»: фрагмент буфера без колонок');
+  }
+  // Все колонки диапазона существуют (column-not-found), левая — по индексу.
+  const rangeIndexes: number[] = [];
+  for (const columnId of rangeColumnIds) {
+    const at = line.columns.findIndex((c) => c.id === columnId);
+    if (at === -1) {
+      return err('column-not-found', `колонка «${columnId}» не найдена в таб-строке «${lineId}»`);
+    }
+    rangeIndexes.push(at);
+  }
+  const insertAt = Math.min(...rangeIndexes);
+  const rangeSet = new Set(rangeColumnIds);
+  // Свежие id после всех проверок (№19): колонки, их ноты, их тексты.
+  const idByOldColumn = new Map<string, string>();
+  const clonedColumns: Column[] = replacement.columns.map((column) => {
+    const id = gen('c-');
+    idByOldColumn.set(column.id, id);
+    return {
+      id,
+      kind: column.kind,
+      notes: column.notes.map((note) => ({ ...note, id: gen('n-') })),
+    };
+  });
+  const clonedTexts: ColumnText[] = [];
+  for (const text of replacement.texts) {
+    const newColumnId = idByOldColumn.get(text.columnId);
+    if (newColumnId !== undefined) {
+      clonedTexts.push({ id: gen('t-'), columnId: newColumnId, text: text.text });
+    }
+  }
+  const keptColumns = line.columns.filter((c) => !rangeSet.has(c.id));
+  const columns = [...keptColumns];
+  columns.splice(insertAt, 0, ...clonedColumns);
+  const keptTexts = line.texts.filter((t) => !rangeSet.has(t.columnId)); // каскад (№19)
+  const nextLine: TabLine = {
+    ...line,
+    columns,
+    texts: [...keptTexts, ...clonedTexts],
+  };
+  return ok(replaceLine(notebook, lineIndex, nextLine));
+}
+
 // ─── Тексты колонки (№6, №19, №35) ─────────────────────────────────────────
 
 /**
@@ -935,6 +1149,10 @@ export function splitTextLine(
  *
  * Итог: тексты склеиваются через '\n' в порядке документа (верх→низ,
  * лево→право; порядок списка lineIds не важен — детерминизм, №14);
+ * пустые тексты склейку пропускают — фантомных пустых абзацев нет
+ * (исправление 2026-12-27: правая половина после splitTextLine пуста,
+ * безусловная склейка рождала хвостовой '\n' — лишнюю видимую пустую
+ * строку переноса в рамке и фантом в сохранённом тексте);
  * результат — на месте верхней/левой строки (id сохранены, №19);
  * горизонталь — длина = сумме долей; вертикаль — длина = общей доле
  * набора (раньше брался максимум — критерий «одной длины» 2026-12-06).
@@ -1049,10 +1267,17 @@ export function mergeTextLines(
     // высота полосы и так по самому высокому члену, минимум не должен
     // потеряться при последующих правках текста).
     const minRows = Math.max(effectiveRows(left), effectiveRows(right));
+    // Фантомный '\n' (исправление 2026-12-27): splitTextLine отдаёт весь
+    // текст левой половине, правая рождается с text: '' — безусловная
+    // склейка через '\n' оставляла хвостовой пустой абзац: wrapTextLine
+    // считает пустой абзац видимой пустой строкой переноса (рамка растёт
+    // на строку), а фантом сохранялся в тексте (JSON, модалка правки).
+    // Склеиваем только непустые тексты; оба пусты — пустая строка.
+    const texts = [left.text, right.text].filter((t) => t !== '');
     const merged: TextLine = {
       kind: 'text',
       id: left.id, // левая сохраняет id (№19)
-      text: `${left.text}\n${right.text}`,
+      text: texts.join('\n'),
       ...(sum === 1 ? {} : { length: sum }),
       ...(minRows === 1 ? {} : { minRows }),
       // Офсет левой сохраняется (правка «удаление без сдвига»): результат

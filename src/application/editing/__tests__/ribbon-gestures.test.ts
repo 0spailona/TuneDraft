@@ -2,19 +2,21 @@
 // move-line в пост-удалении нумерации, no-op «на месте», промах мимо ленты
 // (возврат без мутации); позиция вставки лонг-тапа пустого места (решение 2:
 // между соседними строками); скорость автоскролла у краёв вьюпорта;
-// попадание в корзину; «Удалить выбранное» (2-й тур ревью, находка 1а:
-// вся строка — delete-line, иначе delete-selected-columns). Геометрия —
-// синтетическая таблица границ строк (№28):
+// «Удалить выбранное» (2-й тур ревью, находка 1а: вся строка — delete-line,
+// иначе delete-selected-columns). Корзина drag'а упразднена Т2 (этап 7) —
+// её блок удалён вместе с резолвером попадания; механизм замены — отдельное
+// ТЗ.
+// Геометрия — синтетическая таблица границ строк (№28):
 // решения не знают ни плана, ни платформы. Контракт конвейера для этих
 // интентов (ровно одна мутация, undo ≤ 3) покрыт controller.test.ts (этап 6,
 // «перенос и удаление строк» и «новые интенты строк»).
 
 import {
-  isRibbonTrashHit,
   RIBBON_AUTOSCROLL_EDGE_ZONE_PX,
   RIBBON_AUTOSCROLL_MAX_SPEED_PX_PER_TICK,
   RIBBON_AUTOSCROLL_TICK_MS,
   resolveDeletionIntent,
+  resolveMoveContainerTarget,
   resolveRibbonDrop,
   resolveRibbonInsertPosition,
   ribbonAutoscrollSpeedPxPerTick,
@@ -181,28 +183,6 @@ describe('ribbonAutoscrollSpeedPxPerTick: зоны краёв вьюпорта',
   });
 });
 
-// ─── isRibbonTrashHit: попадание в корзину (№36) ────────────────────────────
-
-describe('isRibbonTrashHit: вертикальная зона корзины у нижнего края', () => {
-  const TRASH = { xPx: 184, yPx: 304, widthPx: 132, heightPx: 72 };
-
-  it('точка в полосе корзины — попадание, вне по вертикали — мимо', () => {
-    expect(isRibbonTrashHit(304, TRASH)).toBe(true);
-    expect(isRibbonTrashHit(375, TRASH)).toBe(true);
-    expect(isRibbonTrashHit(303, TRASH)).toBe(false);
-    expect(isRibbonTrashHit(376, TRASH)).toBe(false);
-    expect(isRibbonTrashHit(Number.NaN, TRASH)).toBe(false);
-  });
-
-  it('не измеренный прямоугольник (null) — не попадание', () => {
-    expect(isRibbonTrashHit(310, null)).toBe(false);
-  });
-
-  it('горизонталь не ограничена: жест вертикальный, зона — вся полоса края', () => {
-    expect(isRibbonTrashHit(310, { ...TRASH, xPx: 0, widthPx: 0 })).toBe(true);
-  });
-});
-
 // ─── resolveDeletionIntent: «Удалить выбранное» (№36, путь 2) ───────────────
 
 describe('resolveDeletionIntent: вся строка — delete-line, диапазон — колонки', () => {
@@ -253,5 +233,123 @@ describe('resolveDeletionIntent: вся строка — delete-line, диапа
       type: 'delete-line',
       lineId: 'l0',
     });
+  });
+});
+
+// ─── resolveMoveContainerTarget: стыки контейнеров (Т2б, вариант А) ─────────
+
+describe('resolveMoveContainerTarget: стыки-цели, no-op «на себя», промах', () => {
+  // Ряды: l0 (2 системы: ряды 0–1), полоса [m0, m1] (ряд 2), l3 (ряд 3).
+  const MOVE_GEOMETRY: RibbonGeometry = {
+    rowOffsetsPx: [32, 132, 232, 332, 432],
+    rowLineIds: ['l0', 'l0', 'b1', 'l3'],
+    rowMemberIds: [[], [], ['m0', 'm1'], []],
+  };
+
+  it('хвост систем l0 (k=1, ряд 1): no-op на стыках 1..2, промах мимо ленты', () => {
+    const ref = { lineId: 'l0', systemOrdinal: 1 };
+    // tailStart = 1, tailEnd = 1 (одна захваченная система в двухрядной строке):
+    // no-op = стыки 1 (над хвостом), 2 (сразу под ним).
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 150)?.isNoOp).toBe(true);
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 250)?.isNoOp).toBe(true);
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 50)?.isNoOp).toBe(false);
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 350)?.isNoOp).toBe(false);
+    // Промахи: верхнее поле, хвост бумаги, NaN.
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 31)).toBeNull();
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 432)).toBeNull();
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, Number.NaN)).toBeNull();
+    // Чужой контейнер / ordinal за пределами ряда строки.
+    expect(
+      resolveMoveContainerTarget(MOVE_GEOMETRY, { lineId: 'nope', systemOrdinal: 0 }, 150),
+    ).toBeNull();
+    expect(
+      resolveMoveContainerTarget(MOVE_GEOMETRY, { lineId: 'l0', systemOrdinal: 5 }, 150),
+    ).toBeNull();
+  });
+
+  it('стык сразу за своим хвостом — no-op даже при другом владельце ряда ниже', () => {
+    // Страховка контроллера (planMoveContainerTarget) отменяет только стыки
+    // на самом источнике (owner === source && ordinal >= sourceOrdinal);
+    // у стыка «сразу под своей последней системой» владелец ряда — ЧУЖОЙ
+    // контейнер, и страховка его не отменяет. Единственная защита от
+    // диспетчеризации такой «перестановки без визуального эффекта» (у хвоста
+    // k>0 разрез даёт свежий id) — окно isNoOp резолвера
+    // [tailStart..tailEnd+1]; гейт закреплён этим тестом (ревью Т2б).
+    const TABS: RibbonGeometry = {
+      rowOffsetsPx: [32, 132, 232, 332, 432],
+      rowLineIds: ['l0', 'l0', 'l3', 'l3'],
+      rowMemberIds: [[], [], [], []],
+    };
+    const tail = { lineId: 'l0', systemOrdinal: 1 };
+    // Стык 2 — верхняя половина первой системы l3: no-op, хотя стык-цель —
+    // чужой контейнер ({l3, ordinal 0}).
+    const below = resolveMoveContainerTarget(TABS, tail, 250);
+    expect(below?.isNoOp).toBe(true);
+    expect(below?.targetRef).toEqual({ before: { lineId: 'l3', systemOrdinal: 0 } });
+    expect(below?.boundaryYPx).toBe(232);
+    // Вся строка (k=0): тот же стык — тоже no-op.
+    expect(resolveMoveContainerTarget(TABS, { lineId: 'l0', systemOrdinal: 0 }, 250)?.isNoOp).toBe(
+      true,
+    );
+    // Ровно за границей окна (стык 3 — нижняя половина ряда l3) — уже
+    // настоящая перестановка.
+    expect(resolveMoveContainerTarget(TABS, tail, 300)?.isNoOp).toBe(false);
+  });
+
+  it('стык пересчитывается в термины ленты: ряды таба, полосы и конец ленты', () => {
+    const ref = { lineId: 'l0', systemOrdinal: 1 };
+    // Стык 0 — перед первой системой l0: перед строкой (ordinal 0).
+    const top = resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 50);
+    expect(top).toEqual({
+      isNoOp: false,
+      boundaryRowIndex: 0,
+      boundaryYPx: 32,
+      targetRef: { before: { lineId: 'l0', systemOrdinal: 0 } },
+    });
+    // Стык 2 — ряд полосы: id полосы, systemOrdinal = null.
+    const band = resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 250);
+    expect(band?.targetRef).toEqual({ before: { lineId: 'b1', systemOrdinal: null } });
+    expect(band?.boundaryYPx).toBe(232);
+    // Стык 4 — конец ленты: before = null, y = последняя граница (№28).
+    const end = resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 400);
+    expect(end?.targetRef).toEqual({ before: null });
+    expect(end?.boundaryYPx).toBe(432);
+    // Правило полстроки: нижняя половина ряда 3 (y > mid 382) — стык 4.
+    expect(resolveMoveContainerTarget(MOVE_GEOMETRY, ref, 400)?.boundaryRowIndex).toBe(4);
+    // Стык внутри многосистемной строки: перед системой 1 l0 — ordinal 1.
+    const mid = resolveMoveContainerTarget(MOVE_GEOMETRY, { lineId: 'l3', systemOrdinal: 0 }, 120);
+    expect(mid?.targetRef).toEqual({ before: { lineId: 'l0', systemOrdinal: 1 } });
+  });
+
+  it('текст-член одиночки: no-op на стыках своего ряда, пары — никогда', () => {
+    // m0 — член ПАРЫ (ряд 2, два члена): любой стык отделяет его от соседа.
+    expect(
+      resolveMoveContainerTarget(MOVE_GEOMETRY, { lineId: 'm0', systemOrdinal: null }, 250)?.isNoOp,
+    ).toBe(false);
+    expect(
+      resolveMoveContainerTarget(MOVE_GEOMETRY, { lineId: 'm0', systemOrdinal: null }, 150)?.isNoOp,
+    ).toBe(false);
+    const SINGLE: RibbonGeometry = {
+      rowOffsetsPx: [32, 132, 232, 332],
+      rowLineIds: ['l0', 'b1', 'l2'],
+      rowMemberIds: [[], ['s0'], []],
+    };
+    // s0 — одиночка: стыки 1 (над своим рядом) и 2 (под ним) — «на себя».
+    expect(
+      resolveMoveContainerTarget(SINGLE, { lineId: 's0', systemOrdinal: null }, 150)?.isNoOp,
+    ).toBe(true);
+    expect(
+      resolveMoveContainerTarget(SINGLE, { lineId: 's0', systemOrdinal: null }, 250)?.isNoOp,
+    ).toBe(true);
+    expect(
+      resolveMoveContainerTarget(SINGLE, { lineId: 's0', systemOrdinal: null }, 60)?.isNoOp,
+    ).toBe(false);
+    expect(
+      resolveMoveContainerTarget(SINGLE, { lineId: 's0', systemOrdinal: null }, 300)?.isNoOp,
+    ).toBe(false);
+    // Чужой id члена — null (тихая отмена).
+    expect(
+      resolveMoveContainerTarget(SINGLE, { lineId: 'mёртвый', systemOrdinal: null }, 150),
+    ).toBeNull();
   });
 });

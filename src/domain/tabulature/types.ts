@@ -235,6 +235,7 @@ export const MODEL_ERROR_CODES = [
   'merge-not-aligned',
   'merge-length-mismatch',
   'invalid-length',
+  'clipboard-type-mismatch',
   'invalid-notebook',
 ] as const;
 

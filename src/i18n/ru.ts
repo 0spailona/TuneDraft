@@ -21,6 +21,11 @@ export const ru = {
   'menu.column.clear': 'Очистить',
   'menu.column.delete': 'Удалить',
   'menu.column.deleteSelected': 'Удалить выбранное',
+  // Т6 (этап 7): «Копировать» кладёт колонки (с нотами и текстами) в буфер
+  // сессии, «Заменить» вставляет их вместо выделенного диапазона; видна
+  // только при совместимом буфере (тип-гейтинг, ТЗ-7 §Т6).
+  'menu.column.copy': 'Копировать',
+  'menu.column.replace': 'Заменить',
   'menu.column.addText': 'Добавить текст',
   'menu.column.editText': 'Править текст',
   'menu.column.removeBarline': 'Убрать черту',
@@ -83,6 +88,9 @@ export const ru = {
   'warning.merge-not-aligned': 'Строки должны быть на одной горизонтали или вертикали',
   'warning.merge-length-mismatch': 'По вертикали объединяются строки одной длины',
   'warning.invalid-length': 'Недопустимая длина строки',
+  // Т6 (этап 7): защитный отказ «Заменить» с несовместимым буфером — меню
+  // держит кнопку скрытой, до контроллера доходит только при гонке стейтов.
+  'warning.clipboard-type-mismatch': 'Скопированное не подходит для этой замены',
 } as const;
 
 export type Dictionary = typeof ru;

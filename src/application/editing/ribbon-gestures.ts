@@ -1,7 +1,10 @@
 // Чистые решения жестов ленты (№36, этап 6) — стадия 2 PARSE & VALIDATE
 // конвейера (data-flow.md): сырые точки жеста → интенты и их параметры.
-// Спеки: docs/specs/domains/editing/lines-and-gestures.md (drag, корзина,
-// лонг-тап пустого места), docs/specs/architecture/data-flow.md.
+// Спеки: docs/specs/domains/editing/lines-and-gestures.md (drag, лонг-тап
+// пустого места), docs/specs/architecture/data-flow.md. Корзина drag'а
+// упразднена Т2 (этап 7) — механизм удаления строк будет заменён отдельным
+// ТЗ; `move-line`/`resolveRibbonDrop` остаются чистыми функциями, из
+// drag-пути UI в Т2 не вызываются (семантика drop — Т2б).
 //
 // Слой Application (R2): импортирует только Domain (EntityId, TabLine) и
 // собственные типы слоя (./types); геометрия приходит структурно (таблицы
@@ -11,7 +14,12 @@
 // значения, а не исключения — жест не должен ронять экран.
 
 import type { EntityId, TabLine } from '../../domain/tabulature/types';
-import type { ColumnRangeSelection, EditorIntent } from './types';
+import type {
+  ColumnRangeSelection,
+  EditorIntent,
+  MoveContainerRef,
+  MoveContainerTargetRef,
+} from './types';
 
 // ─── Геометрия ленты (№28) ──────────────────────────────────────────────────
 
@@ -25,6 +33,14 @@ import type { ColumnRangeSelection, EditorIntent } from './types';
 export interface RibbonGeometry {
   readonly rowOffsetsPx: readonly number[];
   readonly rowLineIds: readonly EntityId[];
+  /**
+   * Члены полос по строкам (Т2а/Т2б): выровнено с rowLineIds, у таб-строки
+   * список пуст. Нужен резолверу контейнеров: ряд полосы — один ряд плана
+   * с 1..2 рамками-членами, стыки адресуются рядом, а захват — членом.
+   * Поле опционально для совместимости вызовов старых тестов: отсутствует —
+   * полос в геометрии нет (безопасный вырожденный вход).
+   */
+  readonly rowMemberIds?: readonly (readonly EntityId[])[];
 }
 
 // ─── Drag-перенос строки (№36) ──────────────────────────────────────────────
@@ -108,6 +124,129 @@ export function resolveRibbonDrop(
   };
 }
 
+// ─── Drop контейнера — реструктуризация строк (Т2б, вариант А) ──────────────
+
+/**
+ * Решение drop'а контейнера (Т2б): в какой стык между контейнерами встанет
+ * хвост систем и является ли drop «на себя». Точки-стыки — границы рядов
+ * плана (rowOffsetsPx, №28): правило полстроки resolveRibbonDrop (№36) —
+ * верхняя половина ряда = стык перед ним, нижняя = перед следующим
+ * (0..rowCount; rowCount — конец ленты). Промах мимо ленты (верхнее поле,
+ * хвост бумаги, NaN) и чужой containerRef — null: тихая отмена без мутации.
+ *
+ * No-op «drop на себя» (мутации нет, дисциплина controller:242): стык,
+ * оставляющий порядок рядов прежним. У таб-контейнера хвост — системы
+ * ordinal..n строки (ряды tailStart..tailEnd): стык b не меняет порядок,
+ * пока tailStart ≤ b ≤ tailEnd + 1 — перед хвостом (b = tailStart), между
+ * его рядами (внутри) или сразу за ним (b = tailEnd + 1 — его место).
+ * У текст-члена-одиночки то же правило для его ряда; член ПАРЫ (Т2а)
+ * при любом стыке отделяется от соседа — порядок рядов меняется всегда.
+ *
+ * targetRef пересчитывает стык в термины ленты (№19): ряд таб-строки —
+ * { lineId строки, systemOrdinal = число рядов этой строки выше стыка }
+ * (стык может проходить внутри многосистемной строки), ряд полосы —
+ * { id полосы, systemOrdinal = null }, конец ленты — before = null.
+ *
+ * @param geometry таблицы рядов полного плана (№28) + члены полос
+ * @param containerRef захваченный контейнер (зона захвата, Т2): systemOrdinal
+ *   — номер системы (0..n) у таб-строки, null — текст-член полосы (lineId —
+ *   id члена)
+ * @param pointerYPx точка отпускания в px документа
+ * @returns решение drop'а или null — промах мимо ленты / чужой контейнер
+ */
+export interface MoveContainerDecision {
+  /** Drop «на себя»: порядок рядов не меняется — интент не диспетчеризуется. */
+  readonly isNoOp: boolean;
+  /** Стык «перед рядом» boundaryRowIndex: 0..rowCount (rowCount — конец). */
+  readonly boundaryRowIndex: number;
+  /** y линии вставки в px документа до мутации (№28) = rowOffsetsPx[b]. */
+  readonly boundaryYPx: number;
+  /** Стык-цель в терминах ленты (№19) — тело интента move-container. */
+  readonly targetRef: MoveContainerTargetRef;
+}
+
+export function resolveMoveContainerTarget(
+  geometry: RibbonGeometry,
+  containerRef: MoveContainerRef,
+  pointerYPx: number,
+): MoveContainerDecision | null {
+  const { rowOffsetsPx, rowLineIds } = geometry;
+  const membersByRow = geometry.rowMemberIds ?? [];
+  const rowCount = rowLineIds.length;
+  if (rowCount === 0) {
+    return null;
+  }
+  // Ряды движущегося контейнера: у таб-контейнера — хвост систем строки
+  // (ряды строки идут подряд, №28: [tailStart..tailEnd]); у текст-члена —
+  // ряд его полосы (контейнер один, «хвоста» нет).
+  let tailStart: number;
+  let tailEnd: number;
+  let bandMemberCount = 0;
+  if (containerRef.systemOrdinal === null) {
+    const row = membersByRow.findIndex((members) => members.includes(containerRef.lineId));
+    if (row === -1) {
+      return null;
+    }
+    tailStart = row;
+    tailEnd = row;
+    bandMemberCount = membersByRow[row].length;
+  } else {
+    const start = rowLineIds.indexOf(containerRef.lineId);
+    if (start === -1) {
+      return null;
+    }
+    let end = start;
+    while (end + 1 < rowCount && rowLineIds[end + 1] === containerRef.lineId) {
+      end += 1;
+    }
+    const ordinal = containerRef.systemOrdinal;
+    if (!Number.isInteger(ordinal) || ordinal < 0 || start + ordinal > end) {
+      return null;
+    }
+    tailStart = start + ordinal;
+    tailEnd = end;
+  }
+  // Точка вне ленты — промах (сравнения с NaN ложны, №36).
+  const ribbonTopPx = rowOffsetsPx[0];
+  const ribbonBottomPx = rowOffsetsPx[rowCount];
+  if (!(pointerYPx >= ribbonTopPx && pointerYPx < ribbonBottomPx)) {
+    return null;
+  }
+  // Ряд с точкой и правило полстроки (№36): верхняя половина — стык перед
+  // рядом, нижняя — перед следующим (0..rowCount).
+  let targetRow = rowCount - 1;
+  for (let index = 0; index < rowCount; index += 1) {
+    if (pointerYPx < rowOffsetsPx[index + 1]) {
+      targetRow = index;
+      break;
+    }
+  }
+  const midRowPx = (rowOffsetsPx[targetRow] + rowOffsetsPx[targetRow + 1]) / 2;
+  const boundary = pointerYPx < midRowPx ? targetRow : targetRow + 1;
+  // No-op: стык оставляет порядок рядов прежним (член пары — никогда:
+  // любой стык отделяет его от соседа).
+  const isNoOp = bandMemberCount >= 2 ? false : boundary >= tailStart && boundary <= tailEnd + 1;
+  // Стык в терминах ленты: ряд таб-строки — id строки + номер системы
+  // (ряды строки подряд), ряд полосы — id полосы, конец ленты — null.
+  let before: MoveContainerRef | null = null;
+  if (boundary < rowCount) {
+    const rowId = rowLineIds[boundary];
+    const isBandRow = (membersByRow[boundary]?.length ?? 0) > 0;
+    if (isBandRow) {
+      before = { lineId: rowId, systemOrdinal: null };
+    } else {
+      const firstRowOfLine = rowLineIds.indexOf(rowId);
+      before = { lineId: rowId, systemOrdinal: boundary - firstRowOfLine };
+    }
+  }
+  return {
+    isNoOp,
+    boundaryRowIndex: boundary,
+    boundaryYPx: rowOffsetsPx[boundary],
+    targetRef: { before },
+  };
+}
+
 // ─── Лонг-тап пустого места → позиция вставки текст-строки (№36) ────────────
 
 /**
@@ -185,32 +324,6 @@ export function ribbonAutoscrollSpeedPxPerTick(
     return maxSpeedPxPerTick;
   }
   return 0;
-}
-
-// ─── Корзина (№36) ──────────────────────────────────────────────────────────
-
-/** Прямоугольник корзины-оверлея в координатах вьюпорта (№36). */
-export interface RibbonTrashRect {
-  readonly xPx: number;
-  readonly yPx: number;
-  readonly widthPx: number;
-  readonly heightPx: number;
-}
-
-/**
- * Попадание drag'а в корзину (№36): точка жеста в координатах ВЬЮПОРТА
- * (px документа − scrollY — корзина приколочена к нижнему краю вьюпорта и
- * не скроллится с документом) внутри прямоугольника корзины по вертикали.
- * По горизонтали зона не ограничена сознательно: жест вертикальный (строка
- * переносится только вверх/вниз, №36), требование точного x сделало бы
- * корзину нечитаемой; прямоугольник описывает только визуал. Прямоугольник
- * не измерен (null) и NaN — не попадание (безопасный fallback).
- */
-export function isRibbonTrashHit(viewportYPx: number, rect: RibbonTrashRect | null): boolean {
-  if (rect === null) {
-    return false;
-  }
-  return viewportYPx >= rect.yPx && viewportYPx < rect.yPx + rect.heightPx;
 }
 
 // ─── «Удалить выбранное» (№36, путь 2) ──────────────────────────────────────

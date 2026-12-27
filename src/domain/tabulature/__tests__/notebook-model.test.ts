@@ -15,9 +15,11 @@ import type {
   TextLine,
 } from '../types';
 import { DEFAULT_DURATION, FORMAT_VERSION, MAX_COLUMN_TEXTS, MIN_TEXT_LINE_LENGTH } from '../types';
-import { createIdGenerator } from '../ids';
+import { type IdGenerator, createIdGenerator } from '../ids';
+import type { ColumnsFragment } from '../model';
 import {
   addColumnText,
+  captureColumnsFragment,
   clearBarline,
   clearColumn,
   createNotebook,
@@ -38,13 +40,16 @@ import {
   normalizeNotebook,
   removeColumnText,
   removeNote,
+  replaceColumns,
   resizeTextLine,
   resolveTextLineResizeShare,
   setBarline,
+  splitTabLineAtSystem,
   splitTextLine,
   textLineNeighborLength,
   validateNotebook,
 } from '../model';
+import { layoutTabLine } from '../../layout-engine';
 import {
   bandedNotebookFixture,
   demoNotebookFixture,
@@ -1935,6 +1940,71 @@ describe('mergeTextLines: объединение текст-строк (Т2а S6
     expectOk(validateNotebook(res.value));
   });
 
+  it("горизонталь: split → merge восстанавливает текст без фантомного '\\n' (исправление 2026-12-27)", () => {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Разделение', gen);
+    // Строка на всю ширину: splitTextLine отдаёт текст левой половине,
+    // правая рождается пустой ('').
+    const solo = createTextBand([createTextLine('Куплет первый', gen)], gen);
+    nb = must(insertLine(nb, solo, 0, gen));
+    const soloBand = nb.lines[0];
+    if (soloBand.kind !== 'text-band') {
+      throw new Error('полоса не полоса');
+    }
+    const originalText = soloBand.lines[0].text;
+    const split = must(splitTextLine(nb, soloBand.lines[0].id, gen));
+    const splitBand = split.lines[0];
+    if (splitBand.kind !== 'text-band') {
+      throw new Error('полоса не полоса');
+    }
+    expect(splitBand.lines[1].text).toBe(''); // правая половина пуста
+    const [leftId, rightId] = splitBand.lines.map((m) => m.id);
+    const res = mergeTextLines(split, [leftId, rightId]);
+    expectOk(res);
+    const band = res.value.lines[0];
+    expect(band.kind).toBe('text-band');
+    if (band.kind !== 'text-band') {
+      return;
+    }
+    expect(band.lines).toHaveLength(1);
+    // Текст исходной строки восстановлен дословно — без хвостового '\n'
+    // (раньше склейка оставляла пустой абзац: лишняя строка переноса в
+    // рамке и фантом в сохранённом тексте).
+    expect(band.lines[0].text).toBe(originalText);
+    // Доля снова на всю ширину (0.5 + 0.5) — каноническая форма без поля.
+    expect('length' in band.lines[0]).toBe(false);
+    // Обе половины по одной строке — minRows 1: каноническая форма без
+    // поля, высота рамки после объединения совпадает с исходной.
+    expect('minRows' in band.lines[0]).toBe(false);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('горизонталь: пустой текст члена не оставляет пустого абзаца в склейке', () => {
+    const nb = {
+      version: 1,
+      id: 'nb-empty-merge',
+      name: 'empty-merge',
+      albumId: null,
+      lines: [
+        {
+          kind: 'text-band' as const,
+          id: 'b1',
+          lines: [
+            { kind: 'text' as const, id: 'l1', text: '', length: 0.4 },
+            { kind: 'text' as const, id: 'l2', text: 'Текст', length: 0.6 },
+          ],
+        },
+      ],
+    };
+    // Порядок списка не важен (№14): в документе l1 слева, его текст пуст.
+    const merged = mergeTextLines(nb, ['l2', 'l1']);
+    if (!merged.ok) throw new Error(`merge отказал: ${merged.error.message}`);
+    const band = merged.value.lines[0];
+    if (band.kind !== 'text-band') throw new Error('итог не полоса');
+    // Пустой текст не порождает пустой абзац ни с одной из сторон.
+    expect(band.lines[0].text).toBe('Текст');
+  });
+
   /** Две полосы-одиночки ОДНОЙ доли 0.5 подряд (критерий 3б — одной длины). */
   function equalSoloScenario(): { nb: Notebook; soloA: TextBand; soloB: TextBand } {
     const gen = createIdGenerator();
@@ -2803,5 +2873,382 @@ describe('mergeTextLines offset-колонка (вертикаль после у
     const merged = mergeTextLines(nb, ['l1', 'l2']);
     expect(merged.ok).toBe(false);
     if (!merged.ok) expect(merged.error.code).toBe('merge-not-aligned');
+  });
+});
+
+// ─── replaceColumns: замена диапазона колонок из буфера (Т6, этап 7) ────────
+
+describe('replaceColumns (Т6: типизированный буфер)', () => {
+  /**
+   * Тетрадь «две таб-строки»: первая — 4 колонки (у второй аккорд из двух
+   * нот, тексты на первой/второй/третьей), вторая — 2 пустые колонки.
+   * Генератор возвращается наружу: операции в тестах идут по ОДНОМУ gen'у
+   * фикстуры — та же сессионная нумерация, что в проде (№19), иначе клоны
+   * от свежего gen'а сталкиваются с выжившими id (сквозной счётчик).
+   */
+  function twoTabLines(): {
+    nb: Notebook;
+    a: TabLine;
+    b: TabLine;
+    gen: ReturnType<typeof createIdGenerator>;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Буфер', gen);
+    const a = createTabLine(4, gen);
+    const b = createTabLine(2, gen);
+    nb = must(insertLine(nb, a, 0, gen));
+    nb = must(insertLine(nb, b, 1, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 0 }, 3, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 1 }, 5, gen));
+    nb = must(addColumnText(nb, a.id, a.columns[0]!.id, 'Бц1', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[1]!.id, 'Бц2', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[2]!.id, 'Бц3', gen));
+    return { nb, a, b, gen };
+  }
+
+  /** Фрагмент буфера: колонки+тексты строки по явным id колонок (снимок Т6). */
+  function fragmentOf(nb: Notebook, lineId: string, columnIds: string[]): ColumnsFragment {
+    const line = nb.lines.find((l) => l.id === lineId);
+    if (line === undefined || line.kind !== 'tab') {
+      throw new Error('фикстура: строка не найдена');
+    }
+    return {
+      columns: line.columns.filter((c) => columnIds.includes(c.id)),
+      texts: line.texts.filter((t) => columnIds.includes(t.columnId)),
+    };
+  }
+
+  it('заменяет диапазон клонами: новые id колонок, нот и текстов; контент сохранён', () => {
+    const { nb, a, gen } = twoTabLines();
+    const source = a.columns[1]!; // аккорд + текст «Бц2»
+    const frag = fragmentOf(nb, a.id, [source.id]);
+    const res = replaceColumns(nb, a.id, [a.columns[2]!.id, a.columns[3]!.id], frag, gen);
+    expectOk(res);
+    const line = res.value.lines[0] as TabLine;
+    // Было 4 колонки, диапазон из двух заменён одной: стало 3.
+    expect(line.columns.length).toBe(3);
+    const clone = line.columns[2]!;
+    expect(clone.id).not.toBe(source.id);
+    expect(clone.kind).toBe('content');
+    // Ноты пережили клон: струны и лады те же, id — свежие.
+    expect(clone.notes.map((n) => [n.stringIndex, n.fret])).toEqual([
+      [0, 3],
+      [1, 5],
+    ]);
+    for (const note of clone.notes) {
+      expect(source.notes.some((n) => n.id === note.id)).toBe(false);
+    }
+    // Текст клона: новый id текста, columnId — id клона, содержимое то же.
+    const cloneTexts = line.texts.filter((t) => t.columnId === clone.id);
+    expect(cloneTexts.map((t) => t.text)).toEqual(['Бц2']);
+    // Источник не задет: колонка и её текст на месте.
+    expect(line.columns.some((c) => c.id === source.id)).toBe(true);
+    expect(line.texts.some((t) => t.columnId === source.id)).toBe(true);
+    // Тексты заменённого диапазона ушли каскадом (№19): «Бц3» была на col3.
+    expect(line.texts.some((t) => t.text === 'Бц3')).toBe(false);
+    // Глобальная уникальность id не нарушена (№19), счётчик gen'а честный:
+    // расход 1 колонка + 2 ноты + 1 текст — следующая сущность без пропусков.
+    expectOk(validateNotebook(res.value));
+    const probe = createTabLine(1, gen);
+    expect(probe.columns[0]!.id).toBe('c-19');
+    expect(probe.id).toBe('tl-20');
+  });
+
+  it('вставляет блок на место самой левой колонки диапазона (порядок фрагмента)', () => {
+    const { nb, a, gen } = twoTabLines();
+    const frag = fragmentOf(nb, a.id, [a.columns[1]!.id, a.columns[2]!.id]);
+    const res = replaceColumns(nb, a.id, [a.columns[0]!.id, a.columns[1]!.id], frag, gen);
+    expectOk(res);
+    const line = res.value.lines[0] as TabLine;
+    expect(line.columns.length).toBe(4);
+    // Блок из двух клонов встал на индекс 0; хвост — старые третья/четвёртая.
+    expect(line.columns[0]!.id).not.toBe(a.columns[1]!.id);
+    expect(line.columns[1]!.id).not.toBe(a.columns[2]!.id);
+    expect(line.columns[2]!.id).toBe(a.columns[2]!.id);
+    expect(line.columns[3]!.id).toBe(a.columns[3]!.id);
+    // Порядок внутри блока — порядок фрагмента: ноты аккорда в первой клоне.
+    expect(line.columns[0]!.notes.length).toBe(2);
+    expect(line.columns[1]!.notes.length).toBe(0);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('повторная вставка того же фрагмента — без конфликтов id (тетрадь валидна)', () => {
+    const { nb, a, b, gen } = twoTabLines();
+    const frag = fragmentOf(nb, a.id, [a.columns[1]!.id]);
+    // Обе вставки — одним сессионным gen'ом (прод-семантика): id продолжают
+    // сквозную нумерацию, повторный фрагмент конфликтов не даёт (№19).
+    const first = replaceColumns(nb, b.id, [b.columns[0]!.id], frag, gen);
+    expectOk(first);
+    const lineB1 = first.value.lines[1] as TabLine;
+    const second = replaceColumns(first.value, b.id, [lineB1.columns[0]!.id], frag, gen);
+    expectOk(second);
+    const lineB2 = second.value.lines[1] as TabLine;
+    expect(lineB2.columns.length).toBe(2);
+    expect(lineB2.columns[0]!.id).not.toBe(lineB1.columns[0]!.id);
+    expect(lineB2.columns[0]!.notes[0]!.id).not.toBe(lineB1.columns[0]!.notes[0]!.id);
+    expectOk(validateNotebook(second.value));
+  });
+
+  it('колонка-черта в фрагменте переживает замену (без нот и текстов, №18)', () => {
+    const { nb, a, gen } = twoTabLines();
+    const withBar = must(setBarline(nb, a.id, a.columns[3]!.id));
+    const frag = fragmentOf(withBar, a.id, [a.columns[3]!.id]);
+    const res = replaceColumns(withBar, a.id, [a.columns[0]!.id], frag, gen);
+    expectOk(res);
+    const line = res.value.lines[0] as TabLine;
+    expect(line.columns[0]!.kind).toBe('barline');
+    expect(line.columns[0]!.notes.length).toBe(0);
+    expect(line.texts.some((t) => t.columnId === line.columns[0]!.id)).toBe(false);
+    expectOk(validateNotebook(res.value));
+  });
+
+  it('отказы атомарны и не жгут id (№19): line-not-found / column-not-found / пустые списки', () => {
+    const { nb, a, gen } = twoTabLines();
+    const frag = fragmentOf(nb, a.id, [a.columns[1]!.id]);
+    // Чужой вид строки: голая TextLine нормализуется в полосу (Т2а A1) —
+    // расход tx-1 и tb-2; после него счётчик ровно 2.
+    const foreign = must(insertLine(nb, createTextLine('Текст', gen), 2, gen));
+    expectErr(replaceColumns(nb, 'tl-мёртвый', [a.columns[0]!.id], frag, gen), 'line-not-found');
+    expectErr(
+      replaceColumns(nb, foreign.lines[2]!.id, [a.columns[0]!.id], frag, gen),
+      'line-not-found',
+    );
+    expectErr(replaceColumns(nb, a.id, ['c-мёртвый'], frag, gen), 'column-not-found');
+    expectErr(replaceColumns(nb, a.id, [], frag, gen), 'invalid-notebook');
+    expectErr(
+      replaceColumns(nb, a.id, [a.columns[0]!.id], { columns: [], texts: [] }, gen),
+      'invalid-notebook',
+    );
+    // Ни один отказ не вызвал gen (№19): foreign потратил tx-15/tb-16,
+    // проба продолжает сквозную нумерацию ровно со следующего номера.
+    const probe = createTabLine(1, gen);
+    expect(probe.columns[0]!.id).toBe('c-17');
+    expect(probe.id).toBe('tl-18');
+    // Тетрадь не изменилась ни одним отказом: в nb по-прежнему две строки,
+    // третья (полоса из foreign) живёт в отдельной иммутабельной копии.
+    expect((nb.lines[0] as TabLine).columns.length).toBe(4);
+    expect(nb.lines.length).toBe(2);
+    expect(foreign.lines.length).toBe(3);
+  });
+
+  it('замена детерминирована (№14): одинаковые тетради с собственными gen дают одинаковый итог', () => {
+    const left = twoTabLines();
+    const right = twoTabLines();
+    const fragL = fragmentOf(left.nb, left.a.id, [left.a.columns[1]!.id]);
+    const fragR = fragmentOf(right.nb, right.a.id, [right.a.columns[1]!.id]);
+    const first = replaceColumns(left.nb, left.a.id, [left.a.columns[2]!.id], fragL, left.gen);
+    const second = replaceColumns(right.nb, right.a.id, [right.a.columns[2]!.id], fragR, right.gen);
+    expectOk(first);
+    expectOk(second);
+    expect(first.value).toEqual(second.value);
+    expect(JSON.stringify(first.value)).toBe(JSON.stringify(second.value));
+  });
+
+  it('буфер не мутируется вставкой: фрагмент остаётся с исходными id', () => {
+    const { nb, a, gen } = twoTabLines();
+    const frag = fragmentOf(nb, a.id, [a.columns[1]!.id]);
+    const res = replaceColumns(nb, a.id, [a.columns[0]!.id], frag, gen);
+    expectOk(res);
+    // Входной фрагмент не тронут: колонка и тексты носят исходные id.
+    expect(frag.columns[0]!.id).toBe(a.columns[1]!.id);
+    expect(frag.texts.every((t) => t.columnId === a.columns[1]!.id)).toBe(true);
+    expect(frag.texts.map((t) => t.text)).toEqual(['Бц2']);
+  });
+});
+
+// ─── captureColumnsFragment: снимок диапазона для буфера (Т6, этап 7) ───────
+
+describe('captureColumnsFragment (Т6: «Копировать»)', () => {
+  /** Фикстура как у replaceColumns: 4 колонки, аккорд во второй, 3 текста. */
+  function fixture(): {
+    nb: Notebook;
+    a: TabLine;
+    gen: ReturnType<typeof createIdGenerator>;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Снимок', gen);
+    const a = createTabLine(4, gen);
+    nb = must(insertLine(nb, a, 0, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 0 }, 3, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 1 }, 5, gen));
+    nb = must(addColumnText(nb, a.id, a.columns[0]!.id, 'Бц1', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[1]!.id, 'Бц2', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[2]!.id, 'Бц3', gen));
+    return { nb, a, gen };
+  }
+
+  it('снимок держит колонки в порядке источника и только их тексты; тетрадь не тронута', () => {
+    const { nb, a } = fixture();
+    // columnIds в «обратном» порядке — снимок всё равно в порядке строки.
+    const res = captureColumnsFragment(nb, a.id, [a.columns[2]!.id, a.columns[1]!.id]);
+    expectOk(res);
+    // Источник — живая строка тетради (фикстурная ссылка устарела после нот).
+    const source = nb.lines[0] as TabLine;
+    expect(res.value.columns.map((c) => c.id)).toEqual([
+      source.columns[1]!.id,
+      source.columns[2]!.id,
+    ]);
+    // Ноты внутри снимка — те же ссылки исходных колонок (снимок, не клон).
+    expect(res.value.columns[0]!.notes).toBe(source.columns[1]!.notes);
+    // Тексты — только колонок диапазона; чужой текст первой колонки не попал.
+    expect(res.value.texts.map((t) => t.text)).toEqual(['Бц2', 'Бц3']);
+    // Чтение, не мутация: снимок носит те же ССЫЛКИ колонок и исходные id —
+    // свежие id клонам выдаёт replaceColumns при вставке (№19).
+    expect(res.value.columns[0]).toBe(source.columns[1]);
+    expect(res.value.columns[1]).toBe(source.columns[2]);
+  });
+
+  it('колонка-черта попадает в снимок без нот и текстов (№18)', () => {
+    const { nb, a } = fixture();
+    const barred = must(setBarline(nb, a.id, a.columns[3]!.id));
+    const res = captureColumnsFragment(barred, a.id, [a.columns[3]!.id]);
+    expectOk(res);
+    expect(res.value.columns[0]!.kind).toBe('barline');
+    expect(res.value.columns[0]!.notes).toEqual([]);
+    expect(res.value.texts).toEqual([]);
+  });
+
+  it('отказы: пустой список / нет строки / не таб-строка / нет колонки', () => {
+    const { nb, a, gen } = fixture();
+    const band = must(insertLine(nb, createTextLine('Текст', gen), 1, gen));
+    expectErr(captureColumnsFragment(nb, a.id, []), 'invalid-notebook');
+    expectErr(captureColumnsFragment(nb, 'tl-мёртвый', [a.columns[0]!.id]), 'line-not-found');
+    expectErr(captureColumnsFragment(nb, band.lines[1]!.id, [a.columns[0]!.id]), 'line-not-found');
+    expectErr(captureColumnsFragment(nb, a.id, ['c-мёртвый']), 'column-not-found');
+    // Частичный диапазон с одной мёртвой колонкой — отказ всего снимка.
+    expectErr(
+      captureColumnsFragment(nb, a.id, [a.columns[0]!.id, 'c-мёртвый']),
+      'column-not-found',
+    );
+  });
+});
+
+// ─── splitTabLineAtSystem: разрез таб-строки по системе (Т2б, вариант А) ────
+
+const WIDTH = 43; // ёмкость floor(43 · 0.85) = 36 символов: такт (12) × 3 влезает, × 4 — нет
+
+describe('splitTabLineAtSystem: разрез таб-строки по системе (Т2б, вариант А)', () => {
+  /** Таб-строка из 9 тактов по 3 колонки (2 контентные + черта): шириной
+   *  WIDTH = 43 (ёмкость 36 символов) переносится в 3 системы — такт =
+   *  12 символов, 3 такта = 36 ≤ 36, 4 такта = 48 > 36 (№18: разрезы
+   *  только после черт). */
+  function measuredFixture(): {
+    nb: Notebook;
+    line: TabLine;
+    gen: ReturnType<typeof createIdGenerator>;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Такты', gen);
+    const line = createTabLine(9 * 3, gen);
+    nb = must(insertLine(nb, line, 0, gen));
+    for (let measure = 0; measure < 9; measure += 1) {
+      const barline = line.columns[measure * 3 + 2]!;
+      nb = must(setBarline(nb, line.id, barline.id));
+    }
+    return { nb, line, gen };
+  }
+
+  it('разрез по системе 1: голова хранит id, хвост — свежая строка сразу за головой', () => {
+    const { nb, line, gen } = measuredFixture();
+    const res = splitTabLineAtSystem(nb, line.id, 1, WIDTH, gen);
+    expectOk<Notebook>(res);
+    const head = res.value.lines[0]! as TabLine;
+    const tail = res.value.lines[1]! as TabLine;
+    expect(res.value.lines).toHaveLength(2);
+    expect(head.id).toBe(line.id);
+    expect(tail.id).not.toBe(line.id);
+    expect(head.id.startsWith('tl-')).toBe(true);
+    expect(tail.id.startsWith('tl-')).toBe(true);
+    // Голова = системы 0 (такты 0–2 = колонки 0..8), хвост = системы 1–2.
+    expect(head.columns).toHaveLength(9);
+    expect(tail.columns).toHaveLength(18);
+    expect(head.columns.map((c) => c.id)).toEqual(line.columns.slice(0, 9).map((c) => c.id));
+    expect(tail.columns.map((c) => c.id)).toEqual(line.columns.slice(9).map((c) => c.id));
+  });
+
+  it('обе части повторно переносятся в виденные системы (визуал = драг, №14)', () => {
+    const { nb, line, gen } = measuredFixture();
+    const res = must(splitTabLineAtSystem(nb, line.id, 1, WIDTH, gen));
+    const head = res.lines[0]! as TabLine;
+    const tail = res.lines[1]! as TabLine;
+    expect(layoutTabLine(head, WIDTH).systems).toHaveLength(1);
+    expect(layoutTabLine(tail, WIDTH).systems).toHaveLength(2);
+  });
+
+  it('тексты колонок едут со своими колонками (№24), строй копируется', () => {
+    const { nb, line, gen } = measuredFixture();
+    const targetColumn = line.columns[19]!; // контентная колонка такта 6 — в хвосте (системы 1–2)
+    const withText = must(addColumnText(nb, line.id, targetColumn.id, 'ля', gen));
+    const res = must(splitTabLineAtSystem(withText, line.id, 1, WIDTH, gen));
+    const head = res.lines[0]! as TabLine;
+    const tail = res.lines[1]! as TabLine;
+    expect(head.texts).toHaveLength(0);
+    expect(tail.texts).toHaveLength(1);
+    expect(tail.texts[0]!.columnId).toBe(targetColumn.id);
+    expect(tail.tuning).toEqual(line.tuning);
+  });
+
+  it('№18: разрез проходит по черте — последняя колонка головы и первая хвоста', () => {
+    const { nb, line, gen } = measuredFixture();
+    const res = must(splitTabLineAtSystem(nb, line.id, 2, WIDTH, gen));
+    const head = res.lines[0]! as TabLine;
+    const tail = res.lines[1]! as TabLine;
+    expect(head.columns[head.columns.length - 1]!.kind).toBe('barline');
+    expect(tail.columns[0]!.kind).toBe('content');
+  });
+
+  it('итог валиден (№34), исходная тетрадь не тронута, детерминизм (№14)', () => {
+    const { nb, line, gen } = measuredFixture();
+    expect(validateNotebook(nb).ok).toBe(true);
+    const json = JSON.stringify(nb);
+    const first = must(splitTabLineAtSystem(nb, line.id, 1, WIDTH, gen));
+    expect(JSON.stringify(nb)).toBe(json);
+    expect(validateNotebook(first).ok).toBe(true);
+    const second = must(splitTabLineAtSystem(nb, line.id, 1, WIDTH, createIdGenerator()));
+    // Идентичность с точностью до свежего id хвоста (№19: генератор явно).
+    const aligned = {
+      ...second,
+      lines: second.lines.map((line2, i) =>
+        i === 1 ? { ...line2, id: (first.lines[1]! as TabLine).id } : line2,
+      ),
+    };
+    expect(JSON.stringify(aligned)).toBe(JSON.stringify(first));
+  });
+
+  it('id-дисциплина (№19): отказ не жжёт gen, успех — ровно один свежий id', () => {
+    const { nb, line } = measuredFixture();
+    let burned = 0;
+    const countingGen: IdGenerator = (prefix) => {
+      burned += 1;
+      return `${prefix}${burned}`;
+    };
+    splitTabLineAtSystem(nb, line.id, 0, WIDTH, countingGen);
+    splitTabLineAtSystem(nb, line.id, 3, WIDTH, countingGen);
+    splitTabLineAtSystem(nb, line.id, 1.5, WIDTH, countingGen);
+    splitTabLineAtSystem(nb, 'tl-мёртвый', 1, WIDTH, countingGen);
+    splitTabLineAtSystem(nb, line.id, 1, 0, countingGen);
+    expect(burned).toBe(0);
+    const res = must(splitTabLineAtSystem(nb, line.id, 1, WIDTH, countingGen));
+    expect(burned).toBe(1);
+    expect((res.lines[1]! as TabLine).id).toBe('tl-1');
+  });
+
+  it('отказы: line-not-found / line-not-text / position-out-of-range / width', () => {
+    const { nb, line, gen } = measuredFixture();
+    const withBand = must(insertLine(nb, createTextLine('Текст', gen), 1, gen));
+    const band = withBand.lines[1]! as TextBand; // полоса из одной строки (Т2а A1)
+    expectErr(splitTabLineAtSystem(nb, 'tl-мёртвый', 1, WIDTH, gen), 'line-not-found');
+    expectErr(splitTabLineAtSystem(withBand, band.id, 1, WIDTH, gen), 'line-not-found');
+    expectErr(splitTabLineAtSystem(withBand, band.lines[0]!.id, 1, WIDTH, gen), 'line-not-found');
+    expectErr(splitTabLineAtSystem(nb, line.id, 0, WIDTH, gen), 'position-out-of-range');
+    expectErr(splitTabLineAtSystem(nb, line.id, 3, WIDTH, gen), 'position-out-of-range');
+    expectErr(splitTabLineAtSystem(nb, line.id, -1, WIDTH, gen), 'position-out-of-range');
+    expectErr(splitTabLineAtSystem(nb, line.id, 1.5, WIDTH, gen), 'position-out-of-range');
+    expectErr(splitTabLineAtSystem(nb, line.id, 1, 0, gen), 'invalid-notebook');
+    expectErr(splitTabLineAtSystem(nb, line.id, 1, 40.5, gen), 'invalid-notebook');
+    // Односистемная строка резать нечего — тот же код отказа.
+    const withSingle = must(insertLine(withBand, createTabLine(2, gen), 2, gen));
+    const single = withSingle.lines[2]!;
+    expectErr(splitTabLineAtSystem(withSingle, single.id, 1, WIDTH, gen), 'position-out-of-range');
   });
 });

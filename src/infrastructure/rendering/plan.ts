@@ -195,12 +195,13 @@ export interface TextRowPrimitive {
  * (Т2). «Палец на пунктире»: ни одна точка вертикали рамки не принадлежит
  * двум строкам — захват по видимой рамке всегда даёт именно эту строку.
  * Параметры штриха — theme.rowFrame, цвет штрихов — colors.muted (ревью Д1).
- * Чисто визуальная: в HitZone и rowHandles не попадает — зоны захвата полосы
- * (ТЗ этапа 7 Т2, лонг-тап) — отдельная hit-геометрия по образцу rowHandles
- * (№36), рамка на жесты не влияет. Рисуется ПОД контентом своей строки: план
- * кладёт рамку раньше примитивов системы/строки — порядок списка примитивов и
- * есть порядок отрисовки потребителя (№14). Только в правке: план чтения
- * (rowHandles: false, №40) рамок не несёт — гейт тот же, что у ручек.
+ * Зона захвата (ТЗ этапа 7 Т2, лонг-тап): прямоугольник рамки — ЕДИНИЦА
+ * ДРАГА-ЗАХВАТА контейнера, зоны захвата = прямоугольники рамок (план несёт
+ * их отдельной hit-таблицей rowFrameZones, №36). Рисуется ПОД контентом
+ * своей строки: план кладёт рамку раньше примитивов системы/строки — порядок
+ * списка примитивов и есть порядок отрисовки потребителя (№14). Только в
+ * правке: план чтения (rowHandles: false, №40) рамок не несёт — гейт тот же,
+ * что у зон захвата.
  * Вертикальные прямоугольники рамок вычислены ДО основного прохода
  * (rowFrameRects) — паддинг низа зависит от контента СЛЕДУЮЩЕЙ строки,
  * которого при эмиссии своей строки ещё нет (№14: детерминированная функция
@@ -325,9 +326,9 @@ export interface SelectionColumnBandPrimitive {
  * полупрозрачная заливка ПОВЕРХ пунктирной рамки полосы (rowBandFrame, ТЗ
  * этапа 7 Т1) и контента своей строки. Геометрия — прямоугольник рамки-
  * родителя из первого прохода: у таб-строки примитив на КАЖДУЮ систему, у
- * текст-строки — один. Чисто визуальная: на hit-геометрию не влияет (лонг-тап
- * по рамке обслуживает hitTestRowBandFrame, Т2а S1), на модель не влияет
- * (№14). Рисуется после контента своей строки — дисциплина примитивов
+ * текст-строки — один. Чисто визуальный: на hit-геометрию не влияет
+ * (лонг-тап по рамке захватывает контейнер — зоны rowFrameZones, Т2), на
+ * модель не влияет (№14). Рисуется после контента своей строки — дисциплина примитивов
  * выделения (№40); окном (№28) режется по lineId, как рамка-родитель.
  */
 export interface SelectionRowBandFramePrimitive {
@@ -419,20 +420,25 @@ export interface NotebookDrawPlan {
    */
   readonly textRowCountByLine: Readonly<Record<EntityId, number>>;
   /**
-   * Ручки строк ленты (№36): hit-зоны начала строки в px документа — по одной
-   * на КАЖДУЮ систему таб-строки (ключ 𝄢 любой системы — ручка своей строки:
-   * drag/удаление работают от 𝄢 второй и дальнейших систем тоже) и по одной
-   * на текст-строку (полоска левого отступа на всю высоту строки; визуально
-   * проявляется при захвате — забота жестового слоя экрана, план даёт
-   * только hit-геометрию). Порядок списка — порядок построения ленты;
-   * «первая содержащая» в hit-тестах однозначна — зоны не пересекаются.
-   * Потребители — hitTestRowHandle (hit-test.ts) и пан-жест канвы (№36).
-   * Срез окна режет зоны по lineId вместе с примитивами: ручка
-   * неотрисованной строки drag не активирует. Ручки есть только в правке
-   * (№40): план чтения (DrawPlanOptions.rowHandles: false) несёт пустой
-   * список — без drag-жестов ручкам нечего активировать.
+   * Зоны захвата строки ленты (ТЗ этапа 7 Т2, №36): hit-геометрия лонг-тапа
+   * контейнеров в px документа — по одной на КАЖДУЮ рамку rowBandFrame
+   * (таб-строка — по зоне на систему с lineId строки-владельца: захват в
+   * рамке любой системы — контейнер этой строки; полоса текст-строк — по
+   * зоне на ЧЛЕНА, у каждого своя рамка-сегмент). Прямоугольник зоны =
+   * прямоугольник рамки (tabFrameRects/textFrameRects первого прохода) —
+   * новых измерений нет, геометрия документа не меняется (№14). Зона —
+   * одновременно ЕДИНИЦА ДРАГА: rect определяет и содержимое превью
+   * (отсечение делает оверлей канвы), и drag-state экрана (ревизия 2 —
+   * перемещается контейнер, не полоса строки). Порядок списка — порядок
+   * построения ленты (№14); «первая содержащая» в hit-тесте однозначна —
+   * рамки не пересекаются (зазор ≥ minGapPx, §11.3). Потребители —
+   * hitTestRowFrameZone (hit-test.ts) и пан-жест канвы (Т2). Срез окна
+   * режет зоны по lineId вместе с примитивами: зона неотрисованной строки
+   * захват не активирует. Только в правке (№40): план чтения
+   * (DrawPlanOptions.rowHandles: false) несёт пустой список — без
+   * захвата зонам нечего активировать.
    */
-  readonly rowHandles: readonly RowHandleZone[];
+  readonly rowFrameZones: readonly RowFrameZone[];
   /**
    * Ручки вертикальных рёбер пунктирных рамок (Т2а, этап 7, S7): hit-зоны
    * драга размера текст-строк — по одной на ПРАВОЕ ребро сегмента каждой
@@ -478,36 +484,19 @@ export interface PxRect {
 }
 
 /**
- * Минимальная ширина hit-зоны ручки строки (№36) в логических px: зона
- * касания ручки — левого резерва таб-строки (теперь он оборачивает метки
- * строя, tuningLabelMarginPx, №2) и полоски текст-строки — не уже 48 px
- * независимо от advance (резерв под метки на мелком advance даёт меньше
- * 48). Отрисовка зону не читает: шире становится только hit-прямоугольник
- * drag'а, примитивы байт-в-байт те же.
+ * Зона захвата строки ленты (ТЗ этапа 7 Т2, №36): прямоугольник пунктирной
+ * рамки-контейнера (rowBandFrame) — область лонг-тапа и единица драга.
+ * lineId — строка ленты, владеющая контейнером: у таб-строки зона на КАЖДУЮ
+ * систему несет один lineId строки (захват в рамке второй системы — та же
+ * строка), у полосы текст-строк зона на КАЖДОГО ЧЛЕНА несет id самого члена
+ * (каждая рамка-сегмент — отдельный контейнер). Прямоугольник — из того же
+ * детерминированного перевода, что и примитивы (№14): карта рамок первого
+ * прохода, новых измерений нет.
  */
-export const MIN_ROW_HANDLE_WIDTH_PX = 48;
-
-/**
- * Ручка строки ленты (№36): hit-зона drag/удаления в начале строки — левый
- * резерв таб-строки (метки строя, №2) или полоска левого отступа
- * текст-строки. «Начало строки» для обоих видов — вертикальная полоса,
- * прижатая к жёлобу документа (№23): x = leftOffsetPx (на узких экранах
- * жёлоб схлопывается в левый край канвы), ширина — левый резерв
- * (tuningLabelMarginPx, №2), но не уже MIN_ROW_HANDLE_WIDTH_PX — при узком
- * резерве зона выдаётся вправо за метки строя. У таб-строки полоса —
- * прямоугольник резерва СВОЕЙ системы, до
- * минимума касания, поэтому строка на нескольких системах несёт по ручке на
- * систему — все зоны одной строки несут один lineId и не пересекаются
- * (системы стекаются вертикально). У текст-строки полоса — на всю высоту
- * строки ленты. Прямоугольник — из того же детерминированного перевода, что
- * и примитивы (№14).
- */
-export interface RowHandleZone {
-  /** Строка ленты, которой владеет ручка. */
+export interface RowFrameZone {
+  /** Строка ленты — владелец контейнера (таб-строка или член полосы). */
   readonly lineId: EntityId;
-  /** Вид строки: 'tab' — ручка-ключ 𝄢, 'text' — ручка-полоска. */
-  readonly kind: 'tab' | 'text';
-  /** Прямоугольник ручки в px документа. */
+  /** Прямоугольник рамки в px документа (= RowBandFramePrimitive). */
   readonly rect: PxRect;
 }
 
@@ -624,15 +613,14 @@ export interface DrawPlanOptions {
    */
   readonly selection?: SelectionTarget;
   /**
-   * Ручки строк (№36) в плане: hit-геометрия drag/удаления — только в правке
-   * (№40). Не задано или true — ручки строятся; false — план без ручек
-   * (чтение): drag-жестов нет, ручкам нечего активировать —
-   * hitTestRowHandle отвечает null, worklet-скан канвы находит пустоту.
-   * Вместе с ручками гейтится и пунктирная рамка полосы строки (rowBandFrame,
-   * ТЗ этапа 7 Т1) — чтение не несёт ни ручек, ни рамок. Басовый ключ 𝄢 и
-   * метка ручки текст-строки удалены из отрисовки (правка 2026-12-05) —
-   * hit-зоны ручек сохранились и считаются от геометрии строк. Само имя
-   * опции — историческое (№36), переименование не входило
+   * Зоны захвата (ТЗ этапа 7 Т2) в плане: hit-геометрия лонг-тапа
+   * контейнеров — только в правке (№40). Не задано или true — зоны
+   * строятся (прямоугольники рамок rowBandFrame); false — план без зон
+   * (чтение): захват лонг-тапом неактивен, hitTestRowFrameZone отвечает
+   * null, worklet-скан канвы находит пустоту. Вместе с зонами гейтится и
+   * сама пунктирная рамка полосы строки (rowBandFrame, ТЗ этапа 7 Т1) —
+   * чтение не несёт ни зон, ни рамок. Само имя опции — историческое
+   * (№36: прежние ручки drag'а удалены Т2), переименование не входило
    * в этап 7 (ревью А2).
    */
   readonly rowHandles?: boolean;
@@ -1073,7 +1061,8 @@ function clampRowIndex(value: number, rowCount: number): number {
  *   в любую сторону — контракт-дефект: один throw до построения плана с
  *   перечнем расхождений
  * @param options тема, advancePx, ширина документа, measurer, окно (№28)
- *   и ручки строк (№36; №40 — в чтении rowHandles: false)
+ *   и зоны захвата (Т2; №40 — в чтении rowHandles: false, имя опции
+ *   историческое — №36)
  * @returns план с px-примитивами и полной высотой документа
  */
 /**
@@ -1103,8 +1092,9 @@ export function buildNotebookDrawPlan(
   options: DrawPlanOptions,
 ): NotebookDrawPlan {
   const { theme, advancePx, widthPx, measurer } = options;
-  // Ручки строк — hit-геометрия drag/удаления, а drag существует только в
-  // правке (№40): чтение строит план без ручек (rowHandles: false).
+  // Зоны захвата (ТЗ этапа 7 Т2) — hit-геометрия лонг-тапа контейнеров,
+  // правочный аффорданс (№40): чтение строит план без зон и рамок
+  // (rowHandles: false; имя опции историческое — №36).
   const includeRowHandles = options.rowHandles !== false;
   // Левый резерв полосы (№2, правка «равные паддинги» 2026-12-06): зазор
   // метки строя + ширина самой широкой метки документа. Бывший отступ под
@@ -1118,11 +1108,6 @@ export function buildNotebookDrawPlan(
     advancePx,
     options.tuningLabelAdvancePx,
   );
-  // Ширина hit-зоны ручки (№36): левый отступ полосы (исторически — отступ
-  // под ключ, ключ удалён 2026-12-05), но не уже 48 лог. px — при узком
-  // отступе зона выдаётся вправо. Отрисовка зону не читает: это hit-геометрия
-  // drag'а, а не примитив (№36).
-  const rowHandleWidthPx = Math.max(leftMarginPx, MIN_ROW_HANDLE_WIDTH_PX);
   const textRowHeightPx = theme.fonts.textLine.lineHeight;
   const textLinePaddingPx = theme.textLinePaddingPx;
   const documentTopPaddingPx = theme.documentTopPaddingPx;
@@ -1498,12 +1483,12 @@ export function buildNotebookDrawPlan(
 
   const rowPrimitives: DrawPrimitive[][] = [];
   const rowHitZones: HitZone[][] = [];
-  // Ручки строк (№36): по одной на КАЖДУЮ систему таб-строки (ключ 𝄢 любой
-  // системы — ручка своей строки) и одной на текст-строку; выровнено с
-  // rowOffsetsPx — см. RowHandleZone. Собирается по ВСЕЙ ленте: окно режет
-  // срезом ниже. Только в правке (№40): includeRowHandles === false — список
-  // пуст.
-  const rowHandleZonesByRow: RowHandleZone[][] = [];
+  // Зоны захвата строки (ТЗ этапа 7 Т2): по одной на КАЖДУЮ рамку —
+  // на систему таб-строки и на члена полосы текст-строк; выровнено с
+  // rowOffsetsPx — см. RowFrameZone. Собирается по ВСЕЙ ленте: окно режет
+  // срезом ниже. Только в правке (№40): includeRowHandles === false —
+  // список пуст.
+  const rowFrameZonesByRow: RowFrameZone[][] = [];
   // Ручки рёбер рамок (Т2а S7): по одной на текст-строку — правое ребро
   // её сегмента; собирается по ВСЕЙ ленте, окно режет срезом ниже. Только
   // в правке (№40): includeRowHandles === false — список пуст.
@@ -1741,69 +1726,55 @@ export function buildNotebookDrawPlan(
       }
     }
 
-    // Ручки строки (№36): hit-геометрия начала строки. Таб-строка — по
-    // полосе КАЖДОЙ системы (y и высота — от первой до последней струны,
-    // как у ключа до его удаления правкой 2026-12-05), растянутой до
-    // минимума касания rowHandleWidthPx: якорь — жёлоб документа
-    // (x = leftOffsetPx, №23); drag/удаление работают от любой системы
-    // строки, все зоны несут один lineId. Геометрия считается от примитивов
-    // струн этой же строки — план не дублирует арифметику layout (№14).
-    // Текст-строка — та же полоса (тот же жёлоб) на всю высоту строки.
-    // Шире отступа зона только при отступе меньше минимума (выдача вправо) —
-    // отрисовку это не трогает: ручка — hit-геометрия, не примитив. Только
-    // в правке (№40): без drag-жестов ручкам нечего активировать.
+    // Зоны захвата строки (ТЗ этапа 7 Т2): hit-геометрия лонг-тапа
+    // контейнеров — по одной на КАЖДУЮ рамку. Таб-строка — по зоне на
+    // систему: rect = прямоугольник рамки системы (tabFrameRects первого
+    // прохода), lineId строки-владельца у всех зон один — захват в рамке
+    // любой системы многосистемной строки — контейнер этой строки. Полоса
+    // текст-строк — по зоне на ЧЛЕНА: своя рамка-сегмент — свой контейнер.
+    // Прямоугольники — из карт рамок, новых измерений нет (№14). Только
+    // в правке (№40): без захвата зонам нечего активировать.
     if (includeRowHandles) {
       if (entry.kind === 'tab') {
-        const rowStrings = prims.filter(
-          (p): p is StringLinePrimitive => p.kind === 'stringLine' && p.lineId === entry.lineId,
-        );
-        if (rowStrings.length === 0) {
-          throw new Error(`buildNotebookDrawPlan: у таб-строки ${entry.lineId} нет струн-ручки`);
-        }
-        const spans = new Map<number, { yTop: number; yBottom: number }>();
-        for (const string of rowStrings) {
-          const span = spans.get(string.systemIndex);
-          if (span === undefined) {
-            spans.set(string.systemIndex, { yTop: string.yPx, yBottom: string.yPx });
-          } else {
-            span.yTop = Math.min(span.yTop, string.yPx);
-            span.yBottom = Math.max(span.yBottom, string.yPx);
+        const tabZones: RowFrameZone[] = [];
+        for (const systemOrdinal of entry.systems.keys()) {
+          const frame = tabFrameRects.get(`${entry.lineId}#${systemOrdinal}`);
+          if (frame === undefined) {
+            throw new Error(
+              `buildNotebookDrawPlan: не рассчитана рамка системы ${systemOrdinal} строки ${entry.lineId}`,
+            );
           }
+          tabZones.push({
+            lineId: entry.lineId,
+            rect: {
+              xPx: frame.xPx,
+              yPx: frame.yPx,
+              widthPx: frame.widthPx,
+              heightPx: frame.heightPx,
+            },
+          });
         }
-        rowHandleZonesByRow.push(
-          [...spans.entries()]
-            .sort(([a], [b]) => a - b)
-            .map(([, span]) => ({
-              lineId: entry.lineId,
-              kind: 'tab' as const,
-              rect: {
-                xPx: leftOffsetPx,
-                yPx: span.yTop,
-                widthPx: rowHandleWidthPx,
-                heightPx: span.yBottom - span.yTop,
-              },
-            })),
-        );
+        rowFrameZonesByRow.push(tabZones);
         // Таб-строки рёбер не имеют (размер — только у текст-строк, Т2а S7):
         // пустая запись держит список синхронным со строками ленты (№28).
         resizeEdgeZonesByRow.push([]);
       } else {
-        // Ручка строки — одна на ПОЛОСУ (Т2а): захват и драг работают с
-        // рядом-полосой целиком (id полосы — строка модели, delete-line/
-        // move-line понимают его напрямую). Полоска левого отступа на всю
-        // высоту ячейки полосы.
-        rowHandleZonesByRow.push([
-          {
-            lineId: entry.bandId,
-            kind: 'text',
+        const memberZones = entry.members.map((member) => {
+          const frame = textFrameRects.get(member.lineId);
+          if (frame === undefined) {
+            throw new Error(`buildNotebookDrawPlan: не рассчитана рамка строки ${member.lineId}`);
+          }
+          return {
+            lineId: member.lineId,
             rect: {
-              xPx: leftOffsetPx,
-              yPx: rowTopPx,
-              widthPx: rowHandleWidthPx,
-              heightPx,
+              xPx: frame.xPx,
+              yPx: frame.yPx,
+              widthPx: frame.widthPx,
+              heightPx: frame.heightPx,
             },
-          },
-        ]);
+          };
+        });
+        rowFrameZonesByRow.push(memberZones);
         // Ручки правых рёбер сегментов членов (Т2а S7): кромка пунктира =
         // ось + правый край рамки члена (пунктир): у внутреннего ребра рамки
         // соседей сходятся без паддинга (одно физическое ребро, A4);
@@ -1835,7 +1806,7 @@ export function buildNotebookDrawPlan(
         resizeEdgeZonesByRow.push(memberEdgeZones);
       }
     } else {
-      rowHandleZonesByRow.push([]);
+      rowFrameZonesByRow.push([]);
       resizeEdgeZonesByRow.push([]);
     }
 
@@ -1863,11 +1834,12 @@ export function buildNotebookDrawPlan(
       hitZones.push(...rowHitZones[index]);
     }
   }
-  // Ручки режутся тем же окном, что и примитивы (№36): срез по строкам — все
-  // зоны строк окна (у таб-строки их по числу систем); инвертированное окно —
-  // пустой срез (slice с концом меньше начала даёт []).
-  const rowHandles = rowHandleZonesByRow.slice(firstRow, Math.max(lastRow + 1, firstRow)).flat();
-  // Ручки рёбер (Т2а S7) режутся тем же окном, что и ручки строк: зона
+  // Зоны захвата режутся тем же окном, что и примитивы (№36/Т2): срез по
+  // строкам — все зоны строк окна (у таб-строки их по числу систем, у
+  // полосы — по числу членов); инвертированное окно — пустой срез (slice
+  // с концом меньше начала даёт []).
+  const rowFrameZones = rowFrameZonesByRow.slice(firstRow, Math.max(lastRow + 1, firstRow)).flat();
+  // Ручки рёбер (Т2а S7) режутся тем же окном, что и зоны захвата: зона
   // неотрисованной строки размер не активирует.
   const resizeEdgeHandles = resizeEdgeZonesByRow
     .slice(firstRow, Math.max(lastRow + 1, firstRow))
@@ -1893,7 +1865,7 @@ export function buildNotebookDrawPlan(
     rowLineIds,
     rowMemberIds,
     textRowCountByLine,
-    rowHandles,
+    rowFrameZones,
     resizeEdgeHandles,
   };
 }
@@ -1906,7 +1878,7 @@ export function buildNotebookDrawPlan(
  * между картинкой и решениями жестов исключено кодом, а не соглашением-«пином»
  * о повторении входов. Осознанные отличия планов — опциональные поля входа:
  * selection (подсветка примитивов — только канва) и rowHandles (канва строит
- * ручки только в правке, №40). Окно полный план не несёт — этот вход
+ * зоны захвата только в правке, №40; имя опции историческое — №36). Окно полный план не несёт — этот вход
  * у строителя здесь исключён (срез делает applyDrawWindow, №28).
  */
 export function buildFullDrawPlan(
@@ -1995,15 +1967,15 @@ export function applyDrawWindow(plan: NotebookDrawPlan, window: DrawWindow): Not
       rowLineIds: plan.rowLineIds,
       rowMemberIds: plan.rowMemberIds,
       textRowCountByLine: plan.textRowCountByLine,
-      rowHandles: [],
+      rowFrameZones: [],
       resizeEdgeHandles: [],
     };
   }
   const visibleLineIds = new Set<EntityId>();
   for (let index = firstRow; index <= lastRow; index += 1) {
     // Видимые id (Т2а): id строки ряда (у полосы — id полосы) ПЛЮС id её
-    // членов — примитивы членов (рамки, перенос, выделение) несут СВОИ id,
-    // id полосы несут ручка и метка ряда.
+    // членов — примитивы членов (рамки, перенос, выделение) и зоны захвата
+    // несут СВОИ id, id полосы несёт метка ряда.
     const rowId = plan.rowLineIds[index];
     if (rowId !== undefined) {
       visibleLineIds.add(rowId);
@@ -2021,7 +1993,7 @@ export function applyDrawWindow(plan: NotebookDrawPlan, window: DrawWindow): Not
     rowLineIds: plan.rowLineIds,
     rowMemberIds: plan.rowMemberIds,
     textRowCountByLine: plan.textRowCountByLine,
-    rowHandles: plan.rowHandles.filter((handle) => visibleLineIds.has(handle.lineId)),
+    rowFrameZones: plan.rowFrameZones.filter((zone) => visibleLineIds.has(zone.lineId)),
     resizeEdgeHandles: plan.resizeEdgeHandles.filter((zone) => visibleLineIds.has(zone.lineId)),
   };
 }
@@ -2036,4 +2008,34 @@ export function applyDrawWindow(plan: NotebookDrawPlan, window: DrawWindow): Not
  */
 export function dragPreviewSliceOfPlan(plan: NotebookDrawPlan, rowIndex: number): NotebookDrawPlan {
   return applyDrawWindow(plan, { firstRow: rowIndex, lastRow: rowIndex });
+}
+
+/**
+ * Исключение строки из готового плана (ТЗ этапа 7 Т3 «оригинал исчезает»):
+ * захваченный контейнер drag'а выбрасывается из примитивов, зон тапа и зон
+ * захвата — оригинал не рисуется в документе, пока «на пальце» живёт
+ * плавающее превью (дети канвы). Фильтр по lineId, как у среза окна
+ * (applyDrawWindow): у таб-строки lineId несут ВСЕ её примитивы и рамки
+ * всех систем — строка исчезает целиком; у члена полосы — его рамка-сегмент,
+ * перенос и зона/ручка ребра — соседние члены остаются. Геометрия не тронута
+ * (№28): высота, таблицы строк/членов и число строк переноса — полные, канва
+ * не меняет размер — восстановление отрисовки после отмены/drop'а — без
+ * ре-лейаута. Потребитель — канва: срез окна плюс исключение захваченной
+ * строки; зоны скрытой строки молчат (hit-test и worklet-скан отвечают
+ * пустотой — план их не несёт). Чистая детерминированная функция тех же
+ * входов (№14); вход не мутируется.
+ */
+export function hideLineOfPlan(plan: NotebookDrawPlan, lineId: EntityId): NotebookDrawPlan {
+  return {
+    primitives: plan.primitives.filter((primitive) => primitive.lineId !== lineId),
+    hitZones: plan.hitZones.filter((zone) => zone.target.lineId !== lineId),
+    widthPx: plan.widthPx,
+    heightPx: plan.heightPx,
+    rowOffsetsPx: plan.rowOffsetsPx,
+    rowLineIds: plan.rowLineIds,
+    rowMemberIds: plan.rowMemberIds,
+    textRowCountByLine: plan.textRowCountByLine,
+    rowFrameZones: plan.rowFrameZones.filter((zone) => zone.lineId !== lineId),
+    resizeEdgeHandles: plan.resizeEdgeHandles.filter((zone) => zone.lineId !== lineId),
+  };
 }

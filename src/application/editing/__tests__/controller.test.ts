@@ -3,7 +3,7 @@
 // режима чтения (№40), отказ без записи истории. Конвенции: ошибки —
 // значения; история — снимки до мутации; jest-глобалы без импорта (R2).
 
-import type { EditorIntent, EditorState, PocketWriter } from '../types';
+import type { EditorClipboard, EditorIntent, EditorState, PocketWriter } from '../types';
 import { applyIntent, initialEditorState } from '../controller';
 import { canRedo, canUndo, MAX_HISTORY_DEPTH } from '../history';
 import type { IdGenerator } from '../../../domain/tabulature/ids';
@@ -16,7 +16,10 @@ import {
   createTextLine,
   insertLine,
   insertNote,
+  setBarline,
+  validateNotebook,
 } from '../../../domain/tabulature/model';
+import { layoutTabLine } from '../../../domain/layout-engine';
 import type { ModelErrorCode, Notebook, TabLine, TextBand } from '../../../domain/tabulature/types';
 
 // ─── Помощники ──────────────────────────────────────────────────────────────
@@ -2426,5 +2429,572 @@ describe('resize-text-line (Т2а S7): размер, история, отказ�
     const after = apply(state, { type: 'resize-text-line', lineId: leftId, length: 0.4 }, pocket);
     expect(after.warning).toBeNull();
     expect(after).toBe(state); // 0.4 = текущая — no-op, та же ссылка
+  });
+});
+
+// ─── Буфер сессии (Т6): copy-columns / replace-columns ──────────────────────
+
+describe('буфер сессии (Т6: copy-columns / replace-columns)', () => {
+  /**
+   * Фикстура «две таб-строки» в режиме правки: первая — 4 колонки (аккорд
+   * из двух нот во второй, тексты на 0/1/2), вторая — 2 пустые колонки.
+   * gen возвращается наружу: повторная вставка идёт по ОДНОМУ gen'у —
+   * та же сессионная нумерация, что в проде (№19).
+   */
+  function clipState(): {
+    state: EditorState;
+    a: TabLine;
+    b: TabLine;
+    gen: ReturnType<typeof createIdGenerator>;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Буфер', gen);
+    const a = createTabLine(4, gen);
+    const b = createTabLine(2, gen);
+    nb = must(insertLine(nb, a, 0, gen));
+    nb = must(insertLine(nb, b, 1, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 0 }, 3, gen));
+    nb = must(insertNote(nb, { lineId: a.id, columnId: a.columns[1]!.id, stringIndex: 1 }, 5, gen));
+    nb = must(addColumnText(nb, a.id, a.columns[0]!.id, 'Тк1', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[1]!.id, 'Тк2', gen));
+    nb = must(addColumnText(nb, a.id, a.columns[2]!.id, 'Тк3', gen));
+    return { state: initialEditorState(nb, 'edit'), a, b, gen };
+  }
+
+  /** Таб-буфер состояния или падение теста. */
+  function tabClip(state: EditorState): Extract<NonNullable<EditorClipboard>, { kind: 'tab' }> {
+    if (state.clipboard === null || state.clipboard.kind !== 'tab') {
+      throw new Error('ожидали таб-буфер');
+    }
+    return state.clipboard;
+  }
+
+  it('copy-columns кладёт снимок в буфер: тетрадь той же ссылкой, ни undo-шага, ни кармана', () => {
+    const { state, a } = clipState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[2]!.id, a.columns[1]!.id] },
+      pocket,
+    );
+    // Буфер: вид 'tab', колонки в ПОРЯДКЕ ИСТОЧНИКА (вход задом наперёд),
+    // тексты — только колонок диапазона (Тк1 чужой — не попал).
+    const clip = tabClip(next);
+    const source = state.notebook.lines[0] as TabLine;
+    expect(clip.columns.map((c) => c.id)).toEqual([source.columns[1]!.id, source.columns[2]!.id]);
+    expect(clip.columns[0]!.notes).toBe(source.columns[1]!.notes); // снимок, не клон
+    expect(clip.texts.map((t) => t.text)).toEqual(['Тк2', 'Тк3']);
+    expect(
+      clip.texts.every(
+        (t) => t.columnId === clip.columns[0]!.id || t.columnId === clip.columns[1]!.id,
+      ),
+    ).toBe(true);
+    // «Мутации нет» сквозь конвейер: тетрадь той же ссылкой, история пуста,
+    // карман молчит (№25, №26) — буфер сессии, не тетрадь (ТЗ-7 §Т6).
+    expect(next.notebook).toBe(state.notebook);
+    expect(next.history.undo).toHaveLength(0);
+    expect(next.history.redo).toEqual([]);
+    expect(pocket.writes).toHaveLength(0);
+    expect(next.warning).toBeNull();
+  });
+
+  it('успешное копирование снимает прежнее предупреждение, отказ кладёт новое и буфер не трогает', () => {
+    const { state, a } = clipState();
+    // Прежнее предупреждение: черта поверх ноты — barline-column-not-empty.
+    const warned = apply(
+      state,
+      { type: 'set-barline', lineId: a.id, columnId: a.columns[1]!.id },
+      null,
+    );
+    expect(warned.warning?.code).toBe('barline-column-not-empty');
+    const copied = apply(
+      warned,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[0]!.id] },
+      null,
+    );
+    expect(copied.warning).toBeNull();
+    expect(copied.clipboard?.kind).toBe('tab');
+    // Отказ (мёртвая строка): предупреждение, буфер — прежняя ссылка.
+    const refused = apply(
+      copied,
+      { type: 'copy-columns', lineId: 'tl-мёртвый', columnIds: [a.columns[0]!.id] },
+      null,
+    );
+    expect(refused.warning?.code).toBe('line-not-found');
+    expect(refused.clipboard).toBe(copied.clipboard);
+    // Пустой список: отказ invalid-notebook, буфер не тронут.
+    const empty = apply(copied, { type: 'copy-columns', lineId: a.id, columnIds: [] }, null);
+    expect(empty.warning?.code).toBe('invalid-notebook');
+    expect(empty.clipboard).toBe(copied.clipboard);
+  });
+
+  it('replace-columns: атомарная замена клонами со свежими id — один undo-шаг и один карман', () => {
+    const { state, a, b } = clipState();
+    const pocket = makePocket();
+    const copied = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[1]!.id] },
+      pocket,
+    );
+    const replaced = apply(
+      copied,
+      {
+        type: 'replace-columns',
+        lineId: b.id,
+        columnIds: [b.columns[0]!.id, b.columns[1]!.id],
+      },
+      pocket,
+    );
+    expect(replaced.warning).toBeNull();
+    const lineA = replaced.notebook.lines[0] as TabLine;
+    const lineB = replaced.notebook.lines[1] as TabLine;
+    // Диапазон из двух заменён одним клоном фрагмента.
+    expect(lineB.columns).toHaveLength(1);
+    const clone = lineB.columns[0]!;
+    const source = lineA.columns[1]!;
+    expect(clone.id).not.toBe(source.id);
+    // Ноты пережили клон: лады те же, id — свежие (№19).
+    expect(clone.notes.map((n) => n.fret)).toEqual([3, 5]);
+    for (const note of clone.notes) {
+      expect(source.notes.some((n) => n.id === note.id)).toBe(false);
+    }
+    // Текст перепривязан на клон: свежий id, columnId клона, содержимое то же.
+    expect(lineB.texts).toHaveLength(1);
+    expect(lineB.texts[0]!.columnId).toBe(clone.id);
+    expect(lineB.texts[0]!.text).toBe('Тк2');
+    expect(lineB.texts[0]!.id).not.toBe(lineA.texts[1]!.id);
+    // Строка-источник не задета.
+    expect(lineA.columns).toHaveLength(4);
+    expect(lineA.texts).toHaveLength(3);
+    // Ровно один undo-шаг (№25) и один эффект кармана (№26); копирование
+    // слот не занимало, поэтому в истории ровно один снимок — до замены.
+    expect(replaced.history.undo).toHaveLength(1);
+    expect(replaced.history.undo[0]).toBe(copied.notebook);
+    expect(pocket.writes).toHaveLength(1);
+    expect(pocket.writes[0]).toBe(replaced.notebook);
+    // Применение буфер не трогает: снимок носит исходные id — повтор возможен.
+    expect(replaced.clipboard).toBe(copied.clipboard);
+    expect(tabClip(replaced).columns[0]!.id).toBe(source.id);
+    expect(validateNotebook(replaced.notebook).ok).toBe(true);
+  });
+
+  it('повторная вставка того же снимка даёт свежие id без конфликтов (№19)', () => {
+    const { state, a, b, gen } = clipState();
+    const copied = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[1]!.id] },
+      null,
+    );
+    // Обе замены одним сессионным gen'ом (прод-семантика): id продолжают
+    // сквозную нумерацию, второй прогон конфликтов не даёт.
+    const first = applyIntent(
+      copied,
+      { type: 'replace-columns', lineId: b.id, columnIds: [b.columns[0]!.id] },
+      gen,
+    );
+    expect(first.state.warning).toBeNull();
+    const firstB = first.state.notebook.lines[1] as TabLine;
+    const second = applyIntent(
+      first.state,
+      { type: 'replace-columns', lineId: b.id, columnIds: [firstB.columns[0]!.id] },
+      gen,
+    );
+    expect(second.state.warning).toBeNull();
+    const secondB = second.state.notebook.lines[1] as TabLine;
+    // У B было 2 колонки, каждый прогон заменяет ровно одну — вторая жива.
+    expect(secondB.columns).toHaveLength(2);
+    expect(secondB.columns[0]!.id).not.toBe(firstB.columns[0]!.id);
+    expect(secondB.columns[0]!.id).not.toBe((state.notebook.lines[0] as TabLine).columns[1]!.id);
+    // Клоны двух прогонов различаются во всём: ноты и текст тоже свежие.
+    expect(secondB.columns[0]!.notes[0]!.id).not.toBe(firstB.columns[0]!.notes[0]!.id);
+    expect(secondB.texts[0]!.id).not.toBe(firstB.texts[0]!.id);
+    expect(validateNotebook(second.state.notebook).ok).toBe(true);
+  });
+
+  it('тип-гейтинг (ТЗ-7 §Т6): пустой буфер и текст-фрагмент отказывают до мутации', () => {
+    const { state, b } = clipState();
+    const pocket = makePocket();
+    // Пустой буфер: invalid-notebook, тетрадь/история/карман не тронуты.
+    const emptyClip = apply(
+      state,
+      { type: 'replace-columns', lineId: b.id, columnIds: [b.columns[0]!.id] },
+      pocket,
+    );
+    expect(emptyClip.warning?.code).toBe('invalid-notebook');
+    expect(emptyClip.notebook).toBe(state.notebook);
+    expect(emptyClip.history).toBe(state.history);
+    // Текст-фрагмент: clipboard-type-mismatch — кросс-типная вставка
+    // запрещена; буфер не тронут (тот же гейт держит меню, Т5).
+    const textClip: EditorState = { ...state, clipboard: { kind: 'text', text: 'Припев' } };
+    const mismatch = apply(
+      textClip,
+      { type: 'replace-columns', lineId: b.id, columnIds: [b.columns[0]!.id] },
+      pocket,
+    );
+    expect(mismatch.warning?.code).toBe('clipboard-type-mismatch');
+    expect(mismatch.notebook).toBe(textClip.notebook);
+    expect(mismatch.history).toBe(textClip.history);
+    expect(mismatch.clipboard).toBe(textClip.clipboard);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('replace-columns по мёртвым целям — предупреждения без мутации', () => {
+    const { state, a, b } = clipState();
+    const copied = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[1]!.id] },
+      null,
+    );
+    const deadLine = apply(
+      copied,
+      { type: 'replace-columns', lineId: 'tl-мёртвый', columnIds: [a.columns[0]!.id] },
+      null,
+    );
+    expect(deadLine.warning?.code).toBe('line-not-found');
+    expect(deadLine.notebook).toBe(copied.notebook);
+    expect(deadLine.history).toBe(copied.history);
+    const deadColumn = apply(
+      copied,
+      { type: 'replace-columns', lineId: b.id, columnIds: ['c-мёртвый'] },
+      null,
+    );
+    expect(deadColumn.warning?.code).toBe('column-not-found');
+    expect(deadColumn.notebook).toBe(copied.notebook);
+    expect(deadColumn.history).toBe(copied.history);
+  });
+
+  it('undo откатывает замену, буфер переживает откат (Т6: буфер вне истории №25)', () => {
+    const { state, a, b } = clipState();
+    const copied = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[1]!.id] },
+      null,
+    );
+    const replaced = apply(
+      copied,
+      {
+        type: 'replace-columns',
+        lineId: b.id,
+        columnIds: [b.columns[0]!.id, b.columns[1]!.id],
+      },
+      null,
+    );
+    const rolled = apply(replaced, { type: 'undo' }, null);
+    expect(rolled.notebook).toBe(copied.notebook);
+    expect((rolled.notebook.lines[1] as TabLine).columns).toHaveLength(2);
+    // Буфер сессии вне undo-снимков: undo/redo его не трогают (ТЗ-7 §Т6).
+    expect(rolled.clipboard).toBe(copied.clipboard);
+    const redone = apply(rolled, { type: 'redo' }, null);
+    expect(redone.notebook).toBe(replaced.notebook);
+    expect(redone.clipboard).toBe(copied.clipboard);
+  });
+
+  it('копирование не занимает слот окна истории (№25: мутации ≤ 3)', () => {
+    const { state, a, b } = clipState();
+    let s = apply(
+      state,
+      { type: 'copy-columns', lineId: a.id, columnIds: [a.columns[1]!.id] },
+      null,
+    );
+    expect(s.history.undo).toHaveLength(0);
+    // Три мутации после копирования: окно полно, снимок исходной вытеснен.
+    s = apply(
+      s,
+      { type: 'insert-column', lineId: b.id, columnId: b.columns[0]!.id, side: 'right' },
+      null,
+    );
+    s = apply(
+      s,
+      { type: 'insert-column', lineId: b.id, columnId: b.columns[0]!.id, side: 'right' },
+      null,
+    );
+    s = apply(
+      s,
+      { type: 'insert-column', lineId: b.id, columnId: b.columns[0]!.id, side: 'right' },
+      null,
+    );
+    expect(s.history.undo).toHaveLength(MAX_HISTORY_DEPTH);
+    // Ровно три undo — к исходной тетради; буфер при этом жив.
+    let cur = s;
+    for (let i = 0; i < 3; i++) {
+      cur = apply(cur, { type: 'undo' }, null);
+    }
+    expect(cur.notebook).toBe(state.notebook);
+    expect(canUndo(cur.history)).toBe(false);
+    expect(cur.clipboard?.kind).toBe('tab');
+  });
+});
+
+// ─── move-container: перемещение контейнера реструктуризацией (Т2б) ─────────
+
+describe('move-container: перемещение контейнера (Т2б, вариант А)', () => {
+  /** Ширина, на которой такт (12 символов: 2 контентные + черта) × 3 влезает
+   *  в систему (ёмкость floor(43 · 0.85) = 36), а × 4 — нет: 9 тактов = ровно
+   *  3 системы. */
+  const WIDTH = 43;
+
+  /** Тетрадь [таб 9 тактов (3 системы), полоса-одиночка, таб 3 такта] в правке. */
+  function measuredState(): {
+    state: EditorState;
+    big: TabLine;
+    band: TextBand;
+    small: TabLine;
+  } {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Такты', gen);
+    const big = createTabLine(9 * 3, gen);
+    nb = must(insertLine(nb, big, 0, gen));
+    for (let measure = 0; measure < 9; measure += 1) {
+      nb = must(setBarline(nb, big.id, big.columns[measure * 3 + 2]!.id));
+    }
+    const band = createTextBand([createTextLine('Припев', gen)], gen);
+    nb = must(insertLine(nb, band, 1, gen));
+    const small = createTabLine(3 * 3, gen);
+    nb = must(insertLine(nb, small, 2, gen));
+    for (let measure = 0; measure < 3; measure += 1) {
+      nb = must(setBarline(nb, small.id, small.columns[measure * 3 + 2]!.id));
+    }
+    return { state: initialEditorState(nb, 'edit'), big, band, small };
+  }
+
+  it('вся строка (система 0) — тривиальный moveLine: один undo-шаг, undo возвращает', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: big.id, systemOrdinal: 0 },
+        targetRef: { before: { lineId: small.id, systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next.notebook.lines.map((l) => l.id)).toEqual([band.id, big.id, small.id]);
+    expect(next.history.undo).toHaveLength(1); // ровно один шаг истории (№25)
+    expect(pocket.writes).toHaveLength(1); // ровно один эффект кармана (№26)
+    const back = apply(next, { type: 'undo' }, null);
+    expect(back.notebook).toBe(state.notebook); // снимок — та же ссылка (№25)
+  });
+
+  it('хвост систем (k=1) встаёт на стык перед другой строкой: одна мутация', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: big.id, systemOrdinal: 1 },
+        targetRef: { before: { lineId: small.id, systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    const ids = next.notebook.lines.map((l) => l.id);
+    expect(ids).toHaveLength(4);
+    expect(ids[0]).toBe(big.id); // голова хранит id строки
+    expect(ids[1]).toBe(band.id); // хвост встал на стык — непосредственно перед small
+    expect(ids[3]).toBe(small.id);
+    const head = next.notebook.lines[0] as TabLine;
+    const tail = next.notebook.lines[2] as TabLine;
+    expect(tail.id).not.toBe(big.id);
+    expect(tail.id.startsWith('tl-')).toBe(true);
+    expect(head.columns).toHaveLength(9); // такты 0–2
+    expect(tail.columns).toHaveLength(18); // такты 3–8 едут с хвостом (№18)
+    expect(layoutTabLine(head, WIDTH).systems).toHaveLength(1);
+    expect(layoutTabLine(tail, WIDTH).systems).toHaveLength(2);
+    expect(next.history.undo).toHaveLength(1);
+    expect(pocket.writes).toHaveLength(1);
+    const back = apply(next, { type: 'undo' }, null);
+    // undo восстанавливает исходную ГРУППИРОВКУ строк (критерий Т2б §9.2).
+    expect(JSON.stringify(back.notebook)).toBe(JSON.stringify(state.notebook));
+  });
+
+  it('текст-строка между системами: цель разрезается, вставка перед её хвостом', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: band.lines[0]!.id, systemOrdinal: null },
+        targetRef: { before: { lineId: big.id, systemOrdinal: 2 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    const ids = next.notebook.lines.map((l) => l.id);
+    // big разрезан по системе 2: [голова (2 системы), полоса, хвост (1), small]
+    expect(ids).toHaveLength(4);
+    expect(ids[0]).toBe(big.id);
+    expect(ids[1]).toBe(band.id);
+    expect(ids[3]).toBe(small.id);
+    const head = next.notebook.lines[0] as TabLine;
+    const targetTail = next.notebook.lines[2] as TabLine;
+    expect(targetTail.id).not.toBe(big.id);
+    expect(layoutTabLine(head, WIDTH).systems).toHaveLength(2);
+    expect(layoutTabLine(targetTail, WIDTH).systems).toHaveLength(1);
+    expect(next.history.undo).toHaveLength(1);
+    const back = apply(next, { type: 'undo' }, null);
+    expect(JSON.stringify(back.notebook)).toBe(JSON.stringify(state.notebook));
+  });
+
+  it('drop на себя (стык над собственным хвостом) — та же ссылка: мутации нет', () => {
+    const { state, big } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: big.id, systemOrdinal: 1 },
+        targetRef: { before: { lineId: big.id, systemOrdinal: 1 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next).toBe(state); // конвейер пропустил no-op целиком (ADR-0007, 3)
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('нечитаемый стык-цель (гонка) — тихая отмена без предупреждения и gen', () => {
+    const { state, big } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: big.id, systemOrdinal: 1 },
+        targetRef: { before: { lineId: 'tl-мёртвый', systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next).toBe(state); // план цели — без мутаций и без gen (№19)
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('член пары переезжает в конец: сосед выживает с id полосы, член — со своим', () => {
+    const gen = createIdGenerator();
+    let nb = createNotebook('Пара', gen);
+    const left = createTextLine('Лево', gen);
+    const right = createTextLine('Право', gen);
+    const pair = createTextBand([left, right], gen);
+    nb = must(insertLine(nb, pair, 0, gen));
+    const small = createTabLine(3, gen);
+    nb = must(insertLine(nb, small, 1, gen));
+    const state = initialEditorState(nb, 'edit');
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: right.id, systemOrdinal: null },
+        targetRef: { before: null },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    // [пара (выжил левый), small, свежая полоса с правым] — 3 строки
+    expect(next.notebook.lines).toHaveLength(3);
+    expect(next.notebook.lines[1]!.kind).toBe('tab');
+    const survivor = next.notebook.lines[0] as TextBand;
+    expect(survivor.id).toBe(pair.id); // id полосы сохранён (Т2а S3)
+    expect(survivor.lines.map((l) => l.id)).toEqual([left.id]);
+    const moved = next.notebook.lines[2] as TextBand;
+    expect(moved.kind).toBe('text-band');
+    expect(moved.id).not.toBe(pair.id); // свежая полоса (№19)
+    expect(moved.lines.map((l) => l.id)).toEqual([right.id]); // id члена жив (№19)
+    expect(next.history.undo).toHaveLength(1);
+    expect(pocket.writes).toHaveLength(1);
+    const back = apply(next, { type: 'undo' }, null);
+    expect(JSON.stringify(back.notebook)).toBe(JSON.stringify(nb));
+  });
+
+  it('неизвестный контейнер — отказ line-not-found: история и карман не тронуты', () => {
+    const { state } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: 'tl-мёртвый', systemOrdinal: 1 },
+        targetRef: { before: null },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next.warning?.code).toBe('line-not-found');
+    expect(next.notebook).toBe(state.notebook);
+    expect(next.history.undo).toHaveLength(0);
+    expect(pocket.writes).toHaveLength(0);
+  });
+
+  it('стык 0: хвост систем встаёт на самый верх ленты (легитимный дроп, не гонка)', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: big.id, systemOrdinal: 1 },
+        targetRef: { before: { lineId: big.id, systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    const ids = next.notebook.lines.map((l) => l.id);
+    // Хвост систем 1–2 встал перед головой: [хвост, голова, полоса, small].
+    expect(ids).toHaveLength(4);
+    expect(ids[0]).not.toBe(big.id); // свежий хвост наверху
+    expect(ids[1]).toBe(big.id); // голова сохранила id строки
+    expect(ids[2]).toBe(band.id);
+    expect(ids[3]).toBe(small.id);
+    const head = next.notebook.lines[1] as TabLine;
+    const tail = next.notebook.lines[0] as TabLine;
+    expect(head.columns).toHaveLength(9); // такты 0–2
+    expect(tail.columns).toHaveLength(18); // такты 3–8 едут с хвостом (№18)
+    expect(next.history.undo).toHaveLength(1);
+    expect(pocket.writes).toHaveLength(1);
+    const back = apply(next, { type: 'undo' }, null);
+    expect(JSON.stringify(back.notebook)).toBe(JSON.stringify(state.notebook));
+  });
+
+  it('стык 0: вся строка переезжает на самый верх (toPosition = 0)', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: small.id, systemOrdinal: 0 },
+        targetRef: { before: { lineId: big.id, systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next.notebook.lines.map((l) => l.id)).toEqual([small.id, big.id, band.id]);
+    expect(next.history.undo).toHaveLength(1); // ровно один шаг истории (№25)
+    expect(pocket.writes).toHaveLength(1); // ровно один эффект кармана (№26)
+    const back = apply(next, { type: 'undo' }, null);
+    expect(back.notebook).toBe(state.notebook); // снимок — та же ссылка (№25)
+  });
+
+  it('стык 0: текст-строка переезжает на самый верх', () => {
+    const { state, big, band, small } = measuredState();
+    const pocket = makePocket();
+    const next = apply(
+      state,
+      {
+        type: 'move-container',
+        containerRef: { lineId: band.lines[0]!.id, systemOrdinal: null },
+        targetRef: { before: { lineId: big.id, systemOrdinal: 0 } },
+        targetWidthChars: WIDTH,
+      },
+      pocket,
+    );
+    expect(next.notebook.lines.map((l) => l.id)).toEqual([band.id, big.id, small.id]);
+    expect(next.history.undo).toHaveLength(1);
+    const back = apply(next, { type: 'undo' }, null);
+    expect(JSON.stringify(back.notebook)).toBe(JSON.stringify(state.notebook));
   });
 });
