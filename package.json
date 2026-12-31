@@ -7,7 +7,7 @@
   "license": "0BSD",
   "scripts": {
     "start": "expo start",
-    "android": "expo run:android --device TuneDraft_Tablet",
+    "android": "JAVA_TOOL_OPTIONS='--enable-native-access=ALL-UNNAMED' expo run:android --device TuneDraft_Tablet",
     "dev:android": "bash scripts/dev-android.sh",
     "ios": "expo run:ios",
     "web": "expo start --web",
